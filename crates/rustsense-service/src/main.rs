@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rustsense_service::engine::{spawn_telemetry_loop, ServiceState};
+use rustsense_service::engine::{spawn_metadata_hydrator, spawn_telemetry_loop, ServiceState};
 use rustsense_service::run_ipc_server;
 use tracing_subscriber::EnvFilter;
 
@@ -21,6 +21,9 @@ fn main() {
         ServiceState::new_live()
     }));
 
+    // Hydrate slow CIM hardware/battery metadata asynchronously so IPC pipe opens immediately
+    spawn_metadata_hydrator(Arc::clone(&state));
+
     let shutdown = Arc::new(AtomicBool::new(false));
     let sampling_ms = Arc::new(AtomicU64::new(1000));
 
@@ -30,7 +33,9 @@ fn main() {
         Arc::clone(&sampling_ms),
     );
 
-    if let Err(e) = run_ipc_server(Arc::clone(&state), Arc::clone(&shutdown), Arc::clone(&sampling_ms)) {
+    if let Err(e) =
+        run_ipc_server(Arc::clone(&state), Arc::clone(&shutdown), Arc::clone(&sampling_ms))
+    {
         tracing::error!("IPC server error: {e}");
     }
 
@@ -41,4 +46,3 @@ fn main() {
     }
     tracing::info!("RustSense Service exited cleanly");
 }
-

@@ -3,16 +3,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustsense_core::{
-    CapabilityReport, FanControlState, FanMode, IpcRequest, IpcResponse, SystemInfo,
-    TelemetrySnapshot,
+    CapabilityReport, CheckupEntry, FanControlState, FanMode, IpcRequest, IpcResponse,
+    ProfilePayload, SystemInfo, TelemetrySnapshot,
 };
 use rustsense_fan::{FanController, FanSafetyConfig};
 use rustsense_hardware::{create_live_backend, HardwareBackend, MockBackend};
-use rustsense_monitor::{collect_system_info, mock_system_info};
+use rustsense_monitor::{collect_system_info, mock_system_info, run_health_checkup};
 use rustsense_power::{
     list_power_plans, query_battery_health, select_plan_for_mode, set_active_power_plan,
 };
-use rustsense_profiles::ProfileStore;
+use rustsense_profiles::{ProfileStore, ScenarioProfile};
 use rustsense_telemetry::{SamplingPolicy, TelemetryHistory};
 
 /// Shared runtime state coordinated between the telemetry loop and IPC server.
@@ -29,19 +29,15 @@ pub struct ServiceState {
 }
 
 impl ServiceState {
+    /// Fast startup constructor: opens hardware backend immediately without blocking on CIM/PowerShell.
+    /// Call `spawn_metadata_hydrator` to populate `system_info` and `battery_meta` asynchronously.
     pub fn new_live() -> Self {
         let mut backend = create_live_backend();
-        let batt_health = query_battery_health();
-        let battery_meta = (
-            batt_health.full_charge_capacity_mwh,
-            batt_health.design_capacity_mwh,
-            batt_health.cycle_count,
-        );
         let caps = backend.capabilities().clone();
-        let mut system_info = collect_system_info();
-        if system_info.model.is_empty() {
-            system_info.model = caps.model_name;
-        }
+        let system_info = SystemInfo {
+            model: caps.model_name.clone(),
+            ..Default::default()
+        };
         let mut fan = FanController::new(FanSafetyConfig::default());
         if let Ok(existing_fan) = backend.read_fan_state() {
             fan.set_mode(existing_fan.mode);
@@ -54,7 +50,7 @@ impl ServiceState {
             profiles,
             system_info,
             policy: SamplingPolicy::default(),
-            battery_meta,
+            battery_meta: (None, None, None),
             started_at: Instant::now(),
             is_mock: false,
         }
@@ -113,6 +109,27 @@ impl ServiceState {
         }
     }
 
+    fn profile_payloads(&self) -> (String, Vec<ProfilePayload>) {
+        let list = self
+            .profiles
+            .profiles
+            .iter()
+            .map(|p| ProfilePayload {
+                name: p.name.clone(),
+                description: p.description.clone(),
+                performance_mode: p.performance_mode,
+                fan_mode: p.fan_mode,
+                cpu_fan_pct: p.cpu_fan_pct,
+                gpu_fan_pct: p.gpu_fan_pct,
+                audio_mode: p.audio_mode,
+                display_power_saver: p.display_power_saver,
+                win_key_enabled: p.win_key_enabled,
+                backlight_30s: p.backlight_30s,
+            })
+            .collect();
+        (self.profiles.active.clone(), list)
+    }
+
     pub fn handle_request(
         &mut self,
         req: IpcRequest,
@@ -135,7 +152,7 @@ impl ServiceState {
                 },
             },
             IpcRequest::GetHistory { max_samples } => {
-                IpcResponse::History(self.history.recent(max_samples.min(1000)))
+                IpcResponse::History(self.history.recent(max_samples.min(300)))
             }
             IpcRequest::GetSystemInfo => IpcResponse::SystemInfo(self.system_info.clone()),
             IpcRequest::GetFanState => {
@@ -184,6 +201,33 @@ impl ServiceState {
                     },
                 }
             }
+            IpcRequest::GetFanCurve => IpcResponse::FanCurve(self.fan.active_curve().cloned()),
+            IpcRequest::SetFanCurve(curve) => {
+                self.fan.set_curve(curve);
+                let cpu_t = self.history.latest().and_then(|s| s.cpu_temp_c);
+                let gpu_t = self
+                    .history
+                    .latest()
+                    .and_then(|s| s.gpu.as_ref().and_then(|g| g.temperature_c));
+                if let Some(updated) = self.fan.tick(cpu_t, gpu_t) {
+                    if let Err(e) = self.backend.apply_fan_state(&updated) {
+                        return IpcResponse::Error {
+                            message: e.to_string(),
+                        };
+                    }
+                }
+                IpcResponse::FanState(self.fan.state().clone())
+            }
+            IpcRequest::ClearFanCurve => {
+                self.fan.clear_curve();
+                self.fan.set_mode(FanMode::Auto);
+                match self.backend.apply_fan_state(self.fan.state()) {
+                    Ok(()) => IpcResponse::FanState(self.fan.state().clone()),
+                    Err(e) => IpcResponse::Error {
+                        message: e.to_string(),
+                    },
+                }
+            }
             IpcRequest::GetToggles => match self.backend.read_toggles() {
                 Ok(t) => IpcResponse::Toggles(t),
                 Err(e) => IpcResponse::Error {
@@ -197,13 +241,41 @@ impl ServiceState {
             IpcRequest::SetDisplayPowerSaver(v) => {
                 unit_resp(self.backend.set_display_power_saver(v))
             }
-            IpcRequest::GetPowerPlans => match list_power_plans() {
-                Ok(plans) => IpcResponse::PowerPlans(plans),
-                Err(e) => IpcResponse::Error {
-                    message: e.to_string(),
-                },
-            },
-            IpcRequest::SetPowerPlan { guid } => unit_resp(set_active_power_plan(&guid)),
+            IpcRequest::GetPowerPlans => {
+                if self.is_mock {
+                    IpcResponse::PowerPlans(vec![
+                        rustsense_core::PowerPlanInfo {
+                            guid: "mock-bal".into(),
+                            name: "Balanced".into(),
+                            active: true,
+                        },
+                        rustsense_core::PowerPlanInfo {
+                            guid: "mock-acer".into(),
+                            name: "Acer".into(),
+                            active: false,
+                        },
+                        rustsense_core::PowerPlanInfo {
+                            guid: "mock-ult".into(),
+                            name: "Ultimate Performance".into(),
+                            active: false,
+                        },
+                    ])
+                } else {
+                    match list_power_plans() {
+                        Ok(plans) => IpcResponse::PowerPlans(plans),
+                        Err(e) => IpcResponse::Error {
+                            message: e.to_string(),
+                        },
+                    }
+                }
+            }
+            IpcRequest::SetPowerPlan { guid } => {
+                if self.is_mock {
+                    IpcResponse::Ok
+                } else {
+                    unit_resp(set_active_power_plan(&guid))
+                }
+            }
             IpcRequest::SetPerformanceMode(mode) => {
                 if self.is_mock {
                     return IpcResponse::Ok;
@@ -225,27 +297,103 @@ impl ServiceState {
             }
             IpcRequest::ApplyProfile { name } => match self.profiles.set_active(&name).cloned() {
                 Ok(p) => {
+                    let mut failures = Vec::new();
                     self.fan.set_mode(p.fan_mode);
-                    let _ = self.backend.apply_fan_state(self.fan.state());
-                    let _ = self.backend.set_sound_mode(p.audio_mode);
-                    let _ = self.backend.set_display_power_saver(p.display_power_saver);
-                    let _ = self.backend.set_win_key(p.win_key_enabled);
-                    let _ = self.backend.set_backlight_30s(p.backlight_30s);
+                    if let Err(e) = self.backend.apply_fan_state(self.fan.state()) {
+                        failures.push(format!("fan: {e}"));
+                    }
+                    if let Err(e) = self.backend.set_sound_mode(p.audio_mode) {
+                        failures.push(format!("audio: {e}"));
+                    }
+                    if let Err(e) = self.backend.set_display_power_saver(p.display_power_saver) {
+                        failures.push(format!("display: {e}"));
+                    }
+                    if let Err(e) = self.backend.set_win_key(p.win_key_enabled) {
+                        failures.push(format!("win_key: {e}"));
+                    }
+                    if let Err(e) = self.backend.set_backlight_30s(p.backlight_30s) {
+                        failures.push(format!("backlight: {e}"));
+                    }
                     if !self.is_mock {
                         if let Ok(plans) = list_power_plans() {
                             if let Some(plan) = select_plan_for_mode(&plans, p.performance_mode) {
-                                let _ = set_active_power_plan(&plan.guid);
+                                if let Err(e) = set_active_power_plan(&plan.guid) {
+                                    failures.push(format!("power_plan: {e}"));
+                                }
                             }
                         }
                         let _ = self.profiles.save(&ProfileStore::default_path());
                     }
-                    IpcResponse::Ok
+                    if failures.is_empty() {
+                        IpcResponse::Ok
+                    } else {
+                        IpcResponse::Error {
+                            message: format!("Partial apply: {}", failures.join("; ")),
+                        }
+                    }
                 }
                 Err(e) => IpcResponse::Error {
                     message: e.to_string(),
                 },
             },
             IpcRequest::ListProfiles => IpcResponse::Profiles(self.profiles.names()),
+            IpcRequest::GetProfiles => {
+                let (active, profiles) = self.profile_payloads();
+                IpcResponse::ProfileList { active, profiles }
+            }
+            IpcRequest::UpsertProfile(p) => {
+                let name = p.name.trim().to_string();
+                if name.is_empty() {
+                    return IpcResponse::Error {
+                        message: "profile name cannot be empty".into(),
+                    };
+                }
+                self.profiles.upsert(ScenarioProfile {
+                    name,
+                    description: p.description,
+                    performance_mode: p.performance_mode,
+                    fan_mode: p.fan_mode,
+                    cpu_fan_pct: p.cpu_fan_pct.clamp(30, 100),
+                    gpu_fan_pct: p.gpu_fan_pct.clamp(30, 100),
+                    audio_mode: p.audio_mode,
+                    display_power_saver: p.display_power_saver,
+                    win_key_enabled: p.win_key_enabled,
+                    backlight_30s: p.backlight_30s,
+                    linked_apps: Vec::new(),
+                });
+                if !self.is_mock {
+                    let _ = self.profiles.save(&ProfileStore::default_path());
+                }
+                let (active, profiles) = self.profile_payloads();
+                IpcResponse::ProfileList { active, profiles }
+            }
+            IpcRequest::DeleteProfile { name } => match self.profiles.delete(&name) {
+                Ok(()) => {
+                    if !self.is_mock {
+                        let _ = self.profiles.save(&ProfileStore::default_path());
+                    }
+                    let (active, profiles) = self.profile_payloads();
+                    IpcResponse::ProfileList { active, profiles }
+                }
+                Err(e) => IpcResponse::Error {
+                    message: e.to_string(),
+                },
+            },
+            IpcRequest::RunCheckup => {
+                let health_pct = match (self.battery_meta.0, self.battery_meta.1) {
+                    (Some(f), Some(d)) if d > 0 => Some((f as f32 / d as f32) * 100.0),
+                    _ => None,
+                };
+                let items = run_health_checkup(&self.system_info, health_pct, self.battery_meta.2)
+                    .into_iter()
+                    .map(|i| CheckupEntry {
+                        component: i.component,
+                        status: i.status,
+                        detail: i.detail,
+                    })
+                    .collect();
+                IpcResponse::Checkup(items)
+            }
             IpcRequest::SetSamplingIntervalMs { interval_ms } => {
                 let clamped = interval_ms.clamp(250, 10_000);
                 sampling_ms.store(clamped, Ordering::Relaxed);
@@ -269,6 +417,32 @@ fn unit_resp(r: rustsense_core::Result<()>) -> IpcResponse {
     }
 }
 
+/// One-shot background thread hydrating slow CIM `SystemInfo` & `BatteryHealth`
+/// so the Named Pipe becomes ready in milliseconds instead of 3+ seconds.
+pub fn spawn_metadata_hydrator(state: Arc<Mutex<ServiceState>>) {
+    let is_mock = state.lock().map(|s| s.is_mock).unwrap_or(true);
+    if is_mock {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("rustsense-meta".into())
+        .spawn(move || {
+            let batt_health = query_battery_health();
+            let mut info = collect_system_info();
+            if let Ok(mut guard) = state.lock() {
+                guard.battery_meta = (
+                    batt_health.full_charge_capacity_mwh,
+                    batt_health.design_capacity_mwh,
+                    batt_health.cycle_count,
+                );
+                if info.model.is_empty() {
+                    info.model = guard.capabilities().model_name;
+                }
+                guard.system_info = info;
+            }
+        });
+}
+
 /// Spawns the low-overhead adaptive telemetry loop thread.
 pub fn spawn_telemetry_loop(
     state: Arc<Mutex<ServiceState>>,
@@ -290,4 +464,3 @@ pub fn spawn_telemetry_loop(
         }
     })
 }
-

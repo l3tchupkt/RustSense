@@ -348,6 +348,103 @@ pub struct PowerPlanInfo {
     pub active: bool,
 }
 
+/// IPC-friendly snapshot of a scenario profile (keeps `rustsense-core` independent of `rustsense-profiles`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfilePayload {
+    pub name: String,
+    pub description: String,
+    pub performance_mode: PerformanceMode,
+    pub fan_mode: FanMode,
+    pub cpu_fan_pct: u8,
+    pub gpu_fan_pct: u8,
+    pub audio_mode: AudioMode,
+    pub display_power_saver: bool,
+    pub win_key_enabled: bool,
+    pub backlight_30s: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AccentTheme {
+    #[default]
+    Crimson,
+    Amber,
+    Slate,
+}
+
+impl AccentTheme {
+    pub const ALL: [AccentTheme; 3] = [Self::Crimson, Self::Amber, Self::Slate];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Crimson => "Nitro Red",
+            Self::Amber => "Amber",
+            Self::Slate => "Slate Blue",
+        }
+    }
+
+    pub fn rgb(self) -> (u8, u8, u8) {
+        match self {
+            Self::Crimson => (217, 56, 41),
+            Self::Amber => (224, 148, 34),
+            Self::Slate => (72, 138, 224),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub launch_at_startup: bool,
+    pub minimize_to_tray: bool,
+    pub start_minimized: bool,
+    pub temperature_unit: TemperatureUnit,
+    pub sampling_interval_ms: u64,
+    pub compact_mode: bool,
+    pub accent_theme: AccentTheme,
+    pub log_level: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            launch_at_startup: false,
+            minimize_to_tray: true,
+            start_minimized: false,
+            temperature_unit: TemperatureUnit::Celsius,
+            sampling_interval_ms: 1000,
+            compact_mode: false,
+            accent_theme: AccentTheme::Crimson,
+            log_level: "info".to_string(),
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn default_path() -> std::path::PathBuf {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            std::path::PathBuf::from(appdata).join("RustSense").join("settings.json")
+        } else {
+            std::path::PathBuf::from("settings.json")
+        }
+    }
+
+    pub fn load() -> Self {
+        match std::fs::read_to_string(Self::default_path()) {
+            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::default_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        std::fs::write(path, json)
+    }
+}
+
 /// Returns current UNIX epoch time in milliseconds without external crates.
 pub fn now_epoch_ms() -> u64 {
     std::time::SystemTime::now()

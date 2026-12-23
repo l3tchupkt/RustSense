@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::capabilities::CapabilityReport;
 use crate::types::{
-    AudioMode, DeviceToggles, FanControlState, FanMode, PerformanceMode, PowerPlanInfo, SystemInfo,
-    TelemetrySnapshot,
+    AudioMode, DeviceToggles, FanControlState, FanCurve, FanMode, PerformanceMode, PowerPlanInfo,
+    ProfilePayload, SystemInfo, TelemetrySnapshot,
 };
 
 /// Named pipe used for local IPC between `rustsense-service` and `rustsense-ui`.
@@ -21,6 +21,9 @@ pub enum IpcRequest {
     GetFanState,
     SetFanMode { mode: FanMode },
     SetCustomFanSpeed { fan_name: String, auto: bool, speed_pct: u8 },
+    GetFanCurve,
+    SetFanCurve(FanCurve),
+    ClearFanCurve,
     GetToggles,
     SetBacklight30s(bool),
     SetStickyKey(bool),
@@ -32,6 +35,10 @@ pub enum IpcRequest {
     SetPerformanceMode(PerformanceMode),
     ApplyProfile { name: String },
     ListProfiles,
+    GetProfiles,
+    UpsertProfile(ProfilePayload),
+    DeleteProfile { name: String },
+    RunCheckup,
     SetSamplingIntervalMs { interval_ms: u64 },
     Shutdown,
 }
@@ -47,9 +54,18 @@ pub enum IpcResponse {
     History(Vec<TelemetrySnapshot>),
     SystemInfo(SystemInfo),
     FanState(FanControlState),
+    FanCurve(Option<FanCurve>),
     Toggles(DeviceToggles),
     PowerPlans(Vec<PowerPlanInfo>),
     Profiles(Vec<String>),
+    ProfileList { active: String, profiles: Vec<ProfilePayload> },
+    Checkup(Vec<CheckupEntry>),
     Error { message: String },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckupEntry {
+    pub component: String,
+    pub status: String,
+    pub detail: String,
+}

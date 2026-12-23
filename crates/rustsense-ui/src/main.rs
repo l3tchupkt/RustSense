@@ -1,33 +1,803 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod theme;
-mod worker;
+mod gfx;
+mod ipc_worker;
+mod platform;
+mod state;
+mod views;
 
-use eframe::egui;
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+
+use rustsense_core::{
+    AccentTheme, AppSettings, ProfilePayload, TemperatureUnit,
+};
+use rustsense_fan::default_curves;
+use rustsense_telemetry::TelemetryHistory;
 use tracing_subscriber::EnvFilter;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_TAB,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
+    GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SetWindowPos, ShowWindow,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTCLIENT, IDC_ARROW, MINMAXINFO, MSG, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+};
 
-fn main() -> eframe::Result<()> {
+use crate::gfx::GfxContext;
+use crate::ipc_worker::{IpcWorker, ServiceCommand};
+use crate::platform::{
+    add_tray_icon, enable_dark_titlebar, enable_per_monitor_dpi, remove_tray_icon,
+    set_launch_at_startup, show_tray_menu, window_dpi_scale, TRAY_CMD_AUTO_FAN, TRAY_CMD_EXIT,
+    TRAY_CMD_PROFILE_GAMING, TRAY_CMD_PROFILE_QUIET, TRAY_CMD_SHOW, WM_APP_STATE_UPDATED,
+    WM_APP_TRAYICON,
+};
+use crate::state::{
+    AppState, DragTarget, Tab, UiAction, COMPACT_HEIGHT, COMPACT_WIDTH, DEFAULT_HEIGHT,
+    DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH,
+};
+
+struct WindowRuntime {
+    gfx: GfxContext,
+    state: Arc<Mutex<AppState>>,
+    worker: IpcWorker,
+    dpi_scale: f32,
+    quitting: bool,
+}
+
+thread_local! {
+    static RUNTIME: RefCell<Option<WindowRuntime>> = const { RefCell::new(None) };
+}
+
+fn main() {
+    let settings = AppSettings::load();
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new(settings.log_level.as_str())),
         )
         .init();
 
     let use_mock = std::env::args().any(|a| a == "--mock");
+    let start_minimized =
+        settings.start_minimized || std::env::args().any(|a| a == "--minimized");
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("RustSense")
-            .with_inner_size([1240.0, 780.0])
-            .with_min_inner_size([980.0, 620.0]),
-        ..Default::default()
+    enable_per_monitor_dpi();
+
+    let gfx = match GfxContext::new() {
+        Ok(g) => g,
+        Err(e) => {
+            tracing::error!("Direct2D/DirectWrite initialization failed: {e}");
+            return;
+        }
     };
 
-    eframe::run_native(
-        "RustSense",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::RustSenseApp::new(cc, use_mock)))),
-    )
+    let init_sampling = settings.sampling_interval_ms.clamp(500, 10_000);
+    let compact = settings.compact_mode;
+    let state = Arc::new(Mutex::new(AppState::new(settings, use_mock)));
+    let worker = IpcWorker::spawn(Arc::clone(&state), use_mock, init_sampling);
+
+    let class_name: PCWSTR = w!("RustSenseMainWindow");
+    let (init_w, init_h) = if compact {
+        (COMPACT_WIDTH, COMPACT_HEIGHT)
+    } else {
+        (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    };
+
+    // SAFETY: Standard Win32 window class registration, creation, and message loop.
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        let _ = RegisterClassW(&wc);
+
+        let mut wr = RECT {
+            left: 0,
+            top: 0,
+            right: init_w,
+            bottom: init_h,
+        };
+        let _ = AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0));
+
+        let Ok(hwnd) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class_name,
+            w!("RustSense"),
+            WS_OVERLAPPEDWINDOW,
+            120,
+            80,
+            wr.right - wr.left,
+            wr.bottom - wr.top,
+            None,
+            None,
+            hinst,
+            None,
+        ) else {
+            tracing::error!("CreateWindowExW failed");
+            return;
+        };
+
+        enable_dark_titlebar(hwnd);
+        let scale = window_dpi_scale(hwnd);
+        // Resize properly for initial monitor DPI
+        let mut wr_dpi = RECT {
+            left: 0,
+            top: 0,
+            right: (init_w as f32 * scale) as i32,
+            bottom: (init_h as f32 * scale) as i32,
+        };
+        let _ = AdjustWindowRectEx(&mut wr_dpi, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0));
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            wr_dpi.right - wr_dpi.left,
+            wr_dpi.bottom - wr_dpi.top,
+            SWP_NOMOVE | SWP_NOZORDER,
+        );
+
+        worker.bind_hwnd(hwnd.0 as isize);
+        add_tray_icon(hwnd, "RustSense — Hardware Monitor");
+
+        RUNTIME.with(|slot| {
+            *slot.borrow_mut() = Some(WindowRuntime {
+                gfx,
+                state,
+                worker,
+                dpi_scale: scale,
+                quitting: false,
+            });
+        });
+
+        if !start_minimized {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        remove_tray_icon(hwnd);
+    }
+
+    // Explicitly shut down worker cleanly
+    RUNTIME.with(|slot| {
+        if let Some(mut rt) = slot.borrow_mut().take() {
+            rt.worker.shutdown();
+        }
+    });
 }
 
+extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            RUNTIME.with(|slot| {
+                let mut opt = slot.borrow_mut();
+                let Some(rt) = opt.as_mut() else {
+                    return;
+                };
+                // SAFETY: Valid live hwnd, paired BeginPaint/EndPaint.
+                unsafe {
+                    let mut ps = PAINTSTRUCT::default();
+                    let _ = BeginPaint(hwnd, &mut ps);
+                    let mut cr = RECT::default();
+                    let _ = GetClientRect(hwnd, &mut cr);
+                    let w_px = (cr.right - cr.left).max(1) as u32;
+                    let h_px = (cr.bottom - cr.top).max(1) as u32;
+                    let dpi = rt.dpi_scale * 96.0;
+                    if rt.gfx.ensure_target(hwnd, w_px, h_px, dpi).is_ok() && rt.gfx.begin_draw() {
+                        let log_w = w_px as f32 / rt.dpi_scale;
+                        let log_h = h_px as f32 / rt.dpi_scale;
+                        if let Ok(mut st) = rt.state.lock() {
+                            views::render(&mut rt.gfx, &mut st, log_w, log_h);
+                        }
+                        if !rt.gfx.end_draw() {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                    let _ = EndPaint(hwnd, &ps);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_SIZE => {
+            let w_px = (lparam.0 & 0xFFFF) as u32;
+            let h_px = ((lparam.0 >> 16) & 0xFFFF) as u32;
+            RUNTIME.with(|slot| {
+                if let Some(rt) = slot.borrow_mut().as_mut() {
+                    rt.gfx.resize(w_px, h_px);
+                    // Pause telemetry polling while minimized (SIZE_MINIMIZED == 1)
+                    rt.worker.set_paused(wparam.0 == 1);
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as f32;
+            let scale = (new_dpi / 96.0).max(0.5);
+            // SAFETY: lparam points to a valid RECT provided by Windows.
+            let suggested = unsafe { *(lparam.0 as *const RECT) };
+            RUNTIME.with(|slot| {
+                if let Some(rt) = slot.borrow_mut().as_mut() {
+                    rt.dpi_scale = scale;
+                    rt.gfx.set_dpi(new_dpi);
+                }
+            });
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    suggested.left,
+                    suggested.top,
+                    suggested.right - suggested.left,
+                    suggested.bottom - suggested.top,
+                    SWP_NOZORDER,
+                );
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            // SAFETY: lparam points to MINMAXINFO provided by Windows.
+            unsafe {
+                let info = &mut *(lparam.0 as *mut MINMAXINFO);
+                let (min_w, min_h, scale) = RUNTIME.with(|slot| {
+                    let b = slot.borrow();
+                    if let Some(rt) = b.as_ref() {
+                        let compact = rt
+                            .state
+                            .lock()
+                            .map(|s| s.settings.compact_mode)
+                            .unwrap_or(false);
+                        if compact {
+                            (COMPACT_WIDTH, COMPACT_HEIGHT, rt.dpi_scale)
+                        } else {
+                            (MIN_WIDTH, MIN_HEIGHT, rt.dpi_scale)
+                        }
+                    } else {
+                        (MIN_WIDTH, MIN_HEIGHT, 1.0)
+                    }
+                });
+                info.ptMinTrackSize.x = (min_w as f32 * scale) as i32;
+                info.ptMinTrackSize.y = (min_h as f32 * scale) as i32;
+            }
+            LRESULT(0)
+        }
+        WM_APP_STATE_UPDATED => {
+            // SAFETY: Trigger redraw only when new state/telemetry arrives (zero busy loop).
+            unsafe {
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_APP_TRAYICON => {
+            let ev = (lparam.0 & 0xFFFF) as u32;
+            if ev == WM_LBUTTONDBLCLK || ev == WM_LBUTTONDOWN {
+                RUNTIME.with(|slot| {
+                    if let Some(rt) = slot.borrow().as_ref() {
+                        rt.worker.set_paused(false);
+                    }
+                });
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            } else if ev == WM_RBUTTONUP {
+                let cmd = show_tray_menu(hwnd);
+                match cmd {
+                    TRAY_CMD_SHOW => {
+                        RUNTIME.with(|slot| {
+                            if let Some(rt) = slot.borrow().as_ref() {
+                                rt.worker.set_paused(false);
+                            }
+                        });
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                            let _ = ShowWindow(hwnd, SW_SHOW);
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                    TRAY_CMD_AUTO_FAN => {
+                        RUNTIME.with(|slot| {
+                            if let Some(rt) = slot.borrow().as_ref() {
+                                rt.worker.send(ServiceCommand::ClearFanCurve);
+                            }
+                        });
+                    }
+                    TRAY_CMD_PROFILE_GAMING => {
+                        RUNTIME.with(|slot| {
+                            if let Some(rt) = slot.borrow().as_ref() {
+                                rt.worker.send(ServiceCommand::ApplyProfile("Gaming".into()));
+                            }
+                        });
+                    }
+                    TRAY_CMD_PROFILE_QUIET => {
+                        RUNTIME.with(|slot| {
+                            if let Some(rt) = slot.borrow().as_ref() {
+                                rt.worker.send(ServiceCommand::ApplyProfile("Quiet Occasion".into()));
+                            }
+                        });
+                    }
+                    TRAY_CMD_EXIT => {
+                        RUNTIME.with(|slot| {
+                            if let Some(rt) = slot.borrow_mut().as_mut() {
+                                rt.quitting = true;
+                            }
+                        });
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x_px, y_px) = mouse_xy(lparam);
+            let mut need_repaint = false;
+            RUNTIME.with(|slot| {
+                if let Some(rt) = slot.borrow_mut().as_mut() {
+                    let x = x_px / rt.dpi_scale;
+                    let y = y_px / rt.dpi_scale;
+                    if let Ok(mut st) = rt.state.lock() {
+                        if let Some(drag) = st.active_drag.clone() {
+                            apply_drag(&mut st, &drag, x, y);
+                            need_repaint = true;
+                        } else {
+                            let prev_hover = st.hover_point;
+                            st.hover_point = Some((x, y));
+                            // Only repaint if hover entered/left a hitbox (keeps CPU at 0%!)
+                            let hit_before = prev_hover.is_some_and(|(px, py)| {
+                                st.hitboxes.iter().any(|h| h.rect.contains(px, py))
+                            });
+                            let hit_now = st.hitboxes.iter().any(|h| h.rect.contains(x, y));
+                            if hit_before != hit_now {
+                                need_repaint = true;
+                            }
+                        }
+                    }
+                }
+            });
+            if need_repaint {
+                unsafe {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x_px, y_px) = mouse_xy(lparam);
+            let mut start_drag = false;
+            RUNTIME.with(|slot| {
+                if let Some(rt) = slot.borrow_mut().as_mut() {
+                    let x = x_px / rt.dpi_scale;
+                    let y = y_px / rt.dpi_scale;
+                    let hit = rt
+                        .state
+                        .lock()
+                        .ok()
+                        .and_then(|st| {
+                            st.hitboxes
+                                .iter()
+                                .rev()
+                                .find(|h| h.rect.contains(x, y))
+                                .cloned()
+                        });
+                    if let Some(hb) = hit {
+                        match hb.action {
+                            UiAction::DragCpuSlider => {
+                                if let Ok(mut st) = rt.state.lock() {
+                                    st.active_drag = Some(DragTarget::CpuSlider(hb.rect));
+                                    apply_drag(&mut st, &DragTarget::CpuSlider(hb.rect), x, y);
+                                }
+                                start_drag = true;
+                            }
+                            UiAction::DragGpuSlider => {
+                                if let Ok(mut st) = rt.state.lock() {
+                                    st.active_drag = Some(DragTarget::GpuSlider(hb.rect));
+                                    apply_drag(&mut st, &DragTarget::GpuSlider(hb.rect), x, y);
+                                }
+                                start_drag = true;
+                            }
+                            UiAction::DragCurvePoint(idx) => {
+                                // Estimate curve plot bounds matching `views::render_fans`
+                                let mut cr = RECT::default();
+                                unsafe {
+                                    let _ = GetClientRect(hwnd, &mut cr);
+                                }
+                                let log_w = (cr.right - cr.left) as f32 / rt.dpi_scale;
+                                let log_h = (cr.bottom - cr.top) as f32 / rt.dpi_scale;
+                                let y_off = rt
+                                    .state
+                                    .lock()
+                                    .ok()
+                                    .map(|s| if s.fan_state.emergency_override_active { 36.0 } else { 0.0 })
+                                    .unwrap_or(0.0);
+                                let plot_top = 14.0 + 38.0 + y_off + 140.0 + 40.0;
+                                let plot_bottom = log_h - 24.0 - 12.0 - 46.0;
+                                let plot = crate::state::RectF::new(
+                                    176.0 + 18.0 + 44.0,
+                                    plot_top,
+                                    log_w - 18.0 - 20.0,
+                                    plot_bottom.max(plot_top + 60.0),
+                                );
+                                if let Ok(mut st) = rt.state.lock() {
+                                    let target = DragTarget::CurvePoint { index: idx, plot_rect: plot };
+                                    st.active_drag = Some(target);
+                                }
+                                start_drag = true;
+                            }
+                            other => handle_action(hwnd, rt, other),
+                        }
+                        unsafe {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                }
+            });
+            if start_drag {
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            RUNTIME.with(|slot| {
+                if let Some(rt) = slot.borrow_mut().as_mut() {
+                    if let Ok(mut st) = rt.state.lock() {
+                        st.active_drag = None;
+                    }
+                }
+            });
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u16;
+            RUNTIME.with(|slot| {
+                if let Some(rt) = slot.borrow_mut().as_mut() {
+                    let next_tab = if vk == VK_1.0 {
+                        Some(Tab::Home)
+                    } else if vk == VK_2.0 {
+                        Some(Tab::Scenario)
+                    } else if vk == VK_3.0 {
+                        Some(Tab::FanControl)
+                    } else if vk == VK_4.0 {
+                        Some(Tab::Monitoring)
+                    } else if vk == VK_5.0 {
+                        Some(Tab::Settings)
+                    } else if vk == VK_6.0 {
+                        Some(Tab::SystemInfo)
+                    } else if vk == VK_TAB.0 {
+                        rt.state
+                            .lock()
+                            .ok()
+                            .map(|s| Tab::from_index(s.active_tab.index() + 1))
+                    } else {
+                        None
+                    };
+                    if let Some(t) = next_tab {
+                        if let Ok(mut st) = rt.state.lock() {
+                            st.active_tab = t;
+                        }
+                        unsafe {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let hide_to_tray = RUNTIME.with(|slot| {
+                let b = slot.borrow();
+                let Some(rt) = b.as_ref() else {
+                    return false;
+                };
+                if rt.quitting {
+                    return false;
+                }
+                rt.state
+                    .lock()
+                    .map(|s| s.settings.minimize_to_tray)
+                    .unwrap_or(false)
+            });
+            if hide_to_tray {
+                RUNTIME.with(|slot| {
+                    if let Some(rt) = slot.borrow().as_ref() {
+                        rt.worker.set_paused(true);
+                    }
+                });
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                return LRESULT(0);
+            }
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe {
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe {
+            let _ = HTCLIENT;
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
+    }
+}
+
+fn mouse_xy(lparam: LPARAM) -> (f32, f32) {
+    let x = (lparam.0 & 0xFFFF) as i16 as f32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+    (x, y)
+}
+
+fn apply_drag(st: &mut AppState, drag: &DragTarget, x: f32, y: f32) {
+    match drag {
+        DragTarget::CpuSlider(rect) => {
+            let frac = ((x - rect.left) / rect.width().max(1.0)).clamp(0.0, 1.0);
+            st.cpu_slider_pct = (30.0 + frac * 70.0).round() as u8;
+        }
+        DragTarget::GpuSlider(rect) => {
+            let frac = ((x - rect.left) / rect.width().max(1.0)).clamp(0.0, 1.0);
+            st.gpu_slider_pct = (30.0 + frac * 70.0).round() as u8;
+        }
+        DragTarget::CurvePoint { index, plot_rect } => {
+            if let Some(pt) = st.active_curve.points.get_mut(*index) {
+                let fx = ((x - plot_rect.left) / plot_rect.width().max(1.0)).clamp(0.0, 1.0);
+                let fy = ((plot_rect.bottom - y) / plot_rect.height().max(1.0)).clamp(0.3, 1.0);
+                pt.temp_c = (30.0 + fx * 70.0).round();
+                pt.speed_pct = (fy * 100.0).round().clamp(30.0, 100.0) as u8;
+            }
+        }
+    }
+}
+
+fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
+    match action {
+        UiAction::SelectTab(tab) => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.active_tab = tab;
+            }
+        }
+        UiAction::ToggleCompact => {
+            let (compact, scale) = if let Ok(mut st) = rt.state.lock() {
+                st.settings.compact_mode = !st.settings.compact_mode;
+                let _ = st.settings.save();
+                (st.settings.compact_mode, rt.dpi_scale)
+            } else {
+                return;
+            };
+            let (w, h) = if compact {
+                (COMPACT_WIDTH, COMPACT_HEIGHT)
+            } else {
+                (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+            };
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: (w as f32 * scale) as i32,
+                bottom: (h as f32 * scale) as i32,
+            };
+            unsafe {
+                let _ = AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0));
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    wr.right - wr.left,
+                    wr.bottom - wr.top,
+                    SWP_NOMOVE | SWP_NOZORDER,
+                );
+            }
+        }
+        UiAction::ApplyProfile(name) => rt.worker.send(ServiceCommand::ApplyProfile(name)),
+        UiAction::CreateCustomProfile => {
+            if let Ok(mut st) = rt.state.lock() {
+                let name = format!("Custom {}", st.next_custom_idx);
+                st.next_custom_idx += 1;
+                let p = ProfilePayload {
+                    name,
+                    description: "User custom profile".into(),
+                    performance_mode: rustsense_core::PerformanceMode::Balanced,
+                    fan_mode: st.fan_state.mode,
+                    cpu_fan_pct: st.cpu_slider_pct,
+                    gpu_fan_pct: st.gpu_slider_pct,
+                    audio_mode: st.toggles.sound_mode.unwrap_or(rustsense_core::AudioMode::Automatic),
+                    display_power_saver: st.toggles.display_power_saver.unwrap_or(true),
+                    win_key_enabled: st.toggles.win_key_enabled.unwrap_or(true),
+                    backlight_30s: st.toggles.backlight_30s.unwrap_or(false),
+                };
+                rt.worker.send(ServiceCommand::UpsertProfile(p));
+            }
+        }
+        UiAction::DeleteProfile(name) => rt.worker.send(ServiceCommand::DeleteProfile(name)),
+        UiAction::SetPerformanceMode(m) => rt.worker.send(ServiceCommand::SetPerformanceMode(m)),
+        UiAction::SetPowerPlan(guid) => rt.worker.send(ServiceCommand::SetPowerPlan(guid)),
+        UiAction::SetFanMode(m) => rt.worker.send(ServiceCommand::SetFanMode(m)),
+        UiAction::RestoreAutoFans => rt.worker.send(ServiceCommand::ClearFanCurve),
+        UiAction::ApplyCpuFan => {
+            if let Ok(st) = rt.state.lock() {
+                rt.worker.send(ServiceCommand::SetCustomFan {
+                    fan_name: "CPU".into(),
+                    auto: false,
+                    speed_pct: st.cpu_slider_pct,
+                });
+            }
+        }
+        UiAction::ApplyGpuFan => {
+            if let Ok(st) = rt.state.lock() {
+                rt.worker.send(ServiceCommand::SetCustomFan {
+                    fan_name: "GPU".into(),
+                    auto: false,
+                    speed_pct: st.gpu_slider_pct,
+                });
+            }
+        }
+        UiAction::SelectCurvePreset(idx) => {
+            let presets = default_curves();
+            if let Some(c) = presets.get(idx) {
+                if let Ok(mut st) = rt.state.lock() {
+                    st.curve_preset_idx = idx;
+                    st.active_curve = c.clone();
+                    st.status_message = format!("Loaded curve preset: {}", c.name);
+                }
+            }
+        }
+        UiAction::ApplyActiveCurve => {
+            if let Ok(st) = rt.state.lock() {
+                rt.worker.send(ServiceCommand::SetFanCurve(st.active_curve.clone()));
+            }
+        }
+        UiAction::ClearFanCurve => rt.worker.send(ServiceCommand::ClearFanCurve),
+        UiAction::ToggleMetric(id) => {
+            if let Ok(mut st) = rt.state.lock() {
+                match id {
+                    "cpu_temp" => st.metrics.cpu_temp = !st.metrics.cpu_temp,
+                    "gpu_temp" => st.metrics.gpu_temp = !st.metrics.gpu_temp,
+                    "sys_temp" => st.metrics.sys_temp = !st.metrics.sys_temp,
+                    "cpu_usage" => st.metrics.cpu_usage = !st.metrics.cpu_usage,
+                    "gpu_usage" => st.metrics.gpu_usage = !st.metrics.gpu_usage,
+                    "ram_usage" => st.metrics.ram_usage = !st.metrics.ram_usage,
+                    "cpu_rpm" => st.metrics.cpu_rpm = !st.metrics.cpu_rpm,
+                    "gpu_rpm" => st.metrics.gpu_rpm = !st.metrics.gpu_rpm,
+                    "cpu_clock" => st.metrics.cpu_clock = !st.metrics.cpu_clock,
+                    "gpu_clock" => st.metrics.gpu_clock = !st.metrics.gpu_clock,
+                    _ => {}
+                }
+            }
+        }
+        UiAction::ExportCsv => {
+            if let Ok(mut st) = rt.state.lock() {
+                let mut h = TelemetryHistory::new(300);
+                for s in &st.history {
+                    h.push(s.clone());
+                }
+                let path = std::env::temp_dir().join("rustsense_telemetry.csv");
+                match std::fs::write(&path, h.export_csv()) {
+                    Ok(()) => st.status_message = format!("Exported {}", path.display()),
+                    Err(e) => st.error_message = Some(format!("CSV export failed: {e}")),
+                }
+            }
+        }
+        UiAction::ToggleBacklight30s => {
+            let next = rt.state.lock().ok().and_then(|s| s.toggles.backlight_30s).map(|v| !v).unwrap_or(true);
+            rt.worker.send(ServiceCommand::SetBacklight30s(next));
+        }
+        UiAction::ToggleStickyKey => {
+            let next = rt.state.lock().ok().and_then(|s| s.toggles.sticky_key).map(|v| !v).unwrap_or(true);
+            rt.worker.send(ServiceCommand::SetStickyKey(next));
+        }
+        UiAction::ToggleWinKey => {
+            let next = rt.state.lock().ok().and_then(|s| s.toggles.win_key_enabled).map(|v| !v).unwrap_or(false);
+            rt.worker.send(ServiceCommand::SetWinKey(next));
+        }
+        UiAction::ToggleDisplayPowerSaver => {
+            let next = rt.state.lock().ok().and_then(|s| s.toggles.display_power_saver).map(|v| !v).unwrap_or(true);
+            rt.worker.send(ServiceCommand::SetDisplayPowerSaver(next));
+        }
+        UiAction::SetSoundMode(m) => rt.worker.send(ServiceCommand::SetSoundMode(m)),
+        UiAction::ToggleLaunchAtStartup => {
+            if let Ok(mut st) = rt.state.lock() {
+                let next = !st.settings.launch_at_startup;
+                match set_launch_at_startup(next) {
+                    Ok(()) => {
+                        st.settings.launch_at_startup = next;
+                        let _ = st.settings.save();
+                        st.status_message = format!("Launch at startup: {}", if next { "ON" } else { "OFF" });
+                    }
+                    Err(e) => st.error_message = Some(e),
+                }
+            }
+        }
+        UiAction::ToggleMinimizeToTray => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.minimize_to_tray = !st.settings.minimize_to_tray;
+                let _ = st.settings.save();
+            }
+        }
+        UiAction::ToggleStartMinimized => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.start_minimized = !st.settings.start_minimized;
+                let _ = st.settings.save();
+            }
+        }
+        UiAction::ToggleTempUnit => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.temperature_unit = match st.settings.temperature_unit {
+                    TemperatureUnit::Celsius => TemperatureUnit::Fahrenheit,
+                    TemperatureUnit::Fahrenheit => TemperatureUnit::Celsius,
+                };
+                let _ = st.settings.save();
+            }
+        }
+        UiAction::CycleSamplingInterval => {
+            if let Ok(mut st) = rt.state.lock() {
+                let next = match st.settings.sampling_interval_ms {
+                    0..=700 => 1000,
+                    701..=1500 => 2000,
+                    1501..=3000 => 5000,
+                    _ => 500,
+                };
+                st.settings.sampling_interval_ms = next;
+                let _ = st.settings.save();
+                rt.worker.sampling_ms.store(next, std::sync::atomic::Ordering::Relaxed);
+                rt.worker.send(ServiceCommand::SetSamplingIntervalMs(next));
+                st.status_message = format!("Sampling interval set to {next} ms");
+            }
+        }
+        UiAction::SetAccentTheme(theme) => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.accent_theme = if AccentTheme::ALL.contains(&theme) {
+                    theme
+                } else {
+                    AccentTheme::Crimson
+                };
+                let _ = st.settings.save();
+            }
+        }
+        UiAction::CycleLogLevel => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.log_level = match st.settings.log_level.as_str() {
+                    "error" => "warn".into(),
+                    "warn" => "info".into(),
+                    "info" => "debug".into(),
+                    _ => "error".into(),
+                };
+                let _ = st.settings.save();
+                st.status_message = format!("Log level saved ({}) — applies on restart", st.settings.log_level);
+            }
+        }
+        UiAction::RunCheckup => rt.worker.send(ServiceCommand::RunCheckup),
+        UiAction::RefreshMetadata => rt.worker.send(ServiceCommand::RefreshMetadata),
+        UiAction::ReconnectService => rt.worker.send(ServiceCommand::ReconnectNow),
+        UiAction::DragCpuSlider | UiAction::DragGpuSlider | UiAction::DragCurvePoint(_) => {}
+    }
+}
