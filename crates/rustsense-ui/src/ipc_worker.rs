@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use rustsense_core::{
     AudioMode, FanCurve, FanMode, IpcRequest, IpcResponse, PerformanceMode, ProfilePayload,
+    SamplingMode, TelemetryPoint,
 };
 use rustsense_service::IpcClient;
 
@@ -26,6 +27,7 @@ pub enum ServiceCommand {
     ClearFanCurve,
     ApplyProfile(String),
     UpsertProfile(ProfilePayload),
+    RenameProfile { old_name: String, new_name: String },
     DeleteProfile(String),
     SetPerformanceMode(PerformanceMode),
     SetPowerPlan(String),
@@ -35,6 +37,8 @@ pub enum ServiceCommand {
     SetWinKey(bool),
     SetDisplayPowerSaver(bool),
     SetSamplingIntervalMs(u64),
+    SetSamplingMode(SamplingMode),
+    ClearHistory,
     RunCheckup,
     RefreshMetadata,
     ReconnectNow,
@@ -68,14 +72,10 @@ impl IpcWorker {
                 let client = IpcClient::default();
                 let mut owned_service: Option<Child> = None;
 
-                // Ensure service is reachable; launch sibling binary if offline.
                 if !client.ping() {
                     owned_service = spawn_sibling_service(use_mock);
                     for _ in 0..40 {
-                        if shutdown_bg.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        if client.ping() {
+                        if shutdown_bg.load(Ordering::Relaxed) || client.ping() {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(50));
@@ -90,7 +90,6 @@ impl IpcWorker {
                 let mut last_toggle_sync = Instant::now();
 
                 while !shutdown_bg.load(Ordering::Relaxed) {
-                    // Wait for command OR sampling timeout (zero busy-waiting)
                     let timeout = if paused_bg.load(Ordering::Relaxed) {
                         Duration::from_millis(500)
                     } else {
@@ -100,7 +99,6 @@ impl IpcWorker {
                     match rx.recv_timeout(timeout) {
                         Ok(cmd) => {
                             process_command(cmd, &client, &state, &mut connected, use_mock, &mut owned_service);
-                            // Drain any burst of queued commands immediately
                             while let Ok(next) = rx.try_recv() {
                                 process_command(next, &client, &state, &mut connected, use_mock, &mut owned_service);
                             }
@@ -128,17 +126,20 @@ impl IpcWorker {
 
                     match client.send(&IpcRequest::GetTelemetry) {
                         Ok(IpcResponse::Telemetry(snap)) => {
+                            let pt = TelemetryPoint::from_snapshot(&snap);
+                            let mut changed = false;
                             if let Ok(mut st) = state.lock() {
-                                st.service_connected = true;
-                                st.latest = Some(snap.clone());
-                                if st.history.last().map(|l| l.timestamp_ms) != Some(snap.timestamp_ms) {
-                                    if st.history.len() >= 300 {
-                                        st.history.remove(0);
-                                    }
-                                    st.history.push(snap);
+                                let prev_ts = st.latest.as_ref().map(|l| l.timestamp_ms);
+                                if prev_ts != Some(snap.timestamp_ms) {
+                                    st.service_connected = true;
+                                    st.latest = Some(snap);
+                                    st.push_point(pt);
+                                    changed = true;
                                 }
                             }
-                            notify_hwnd(hwnd_bg.load(Ordering::Relaxed));
+                            if changed {
+                                notify_hwnd(hwnd_bg.load(Ordering::Relaxed));
+                            }
                         }
                         Ok(IpcResponse::Error { message }) => {
                             if let Ok(mut st) = state.lock() {
@@ -158,7 +159,6 @@ impl IpcWorker {
                         _ => {}
                     }
 
-                    // Keep refreshing SystemInfo until async CIM hydration finishes on service
                     let need_meta = state
                         .lock()
                         .map(|s| s.system_info.cpu_name.is_empty())
@@ -175,7 +175,7 @@ impl IpcWorker {
                         }
                     }
 
-                    if last_toggle_sync.elapsed() >= Duration::from_secs(12) {
+                    if last_toggle_sync.elapsed() >= Duration::from_secs(15) {
                         last_toggle_sync = Instant::now();
                         if let Ok(IpcResponse::Toggles(t)) = client.send(&IpcRequest::GetToggles) {
                             if let Ok(mut st) = state.lock() {
@@ -190,7 +190,7 @@ impl IpcWorker {
                     }
                 }
 
-                // Cleanly stop the service ONLY if this UI instance spawned it.
+                // Cleanly stop only the service child spawned by this UI process.
                 if let Some(mut child) = owned_service {
                     let _ = client.send(&IpcRequest::Shutdown);
                     for _ in 0..10 {
@@ -225,6 +225,12 @@ impl IpcWorker {
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::Relaxed);
+        let mode = if paused {
+            SamplingMode::Minimized
+        } else {
+            SamplingMode::Normal
+        };
+        let _ = self.tx.send(ServiceCommand::SetSamplingMode(mode));
     }
 
     pub fn shutdown(&mut self) {
@@ -257,7 +263,7 @@ fn spawn_sibling_service(use_mock: bool) -> Option<Child> {
 }
 
 fn hydrate_initial(client: &IpcClient, state: &Arc<Mutex<AppState>>) -> bool {
-    let Ok(IpcResponse::Pong { version, uptime_secs }) = client.send(&IpcRequest::Ping) else {
+    let Ok(IpcResponse::Pong { version, .. }) = client.send(&IpcRequest::Ping) else {
         if let Ok(mut st) = state.lock() {
             st.service_connected = false;
             st.status_message = "Service offline — click Reconnect or start rustsense-service.exe".into();
@@ -269,8 +275,8 @@ fn hydrate_initial(client: &IpcClient, state: &Arc<Mutex<AppState>>) -> bool {
         Ok(IpcResponse::Capabilities(c)) => Some(c),
         _ => None,
     };
-    let hist = match client.send(&IpcRequest::GetHistory { max_samples: 300 }) {
-        Ok(IpcResponse::History(h)) => Some(h),
+    let hist = match client.send(&IpcRequest::GetCompactHistory { max_samples: 3600 }) {
+        Ok(IpcResponse::CompactHistory(h)) => Some(h),
         _ => None,
     };
     let latest = match client.send(&IpcRequest::GetTelemetry) {
@@ -301,7 +307,6 @@ fn hydrate_initial(client: &IpcClient, state: &Arc<Mutex<AppState>>) -> bool {
     if let Ok(mut st) = state.lock() {
         st.service_connected = true;
         st.service_version = version;
-        st.service_uptime_secs = uptime_secs;
         st.status_message = "Connected to RustSense service".into();
         st.error_message = None;
         if let Some(c) = caps {
@@ -311,9 +316,10 @@ fn hydrate_initial(client: &IpcClient, state: &Arc<Mutex<AppState>>) -> bool {
             st.history = h;
         }
         if let Some(t) = latest {
-            st.latest = Some(t.clone());
+            let pt = TelemetryPoint::from_snapshot(&t);
+            st.latest = Some(t);
             if st.history.is_empty() {
-                st.history.push(t);
+                st.history.push(pt);
             }
         }
         if let Some(f) = fan {
@@ -375,7 +381,7 @@ fn process_command(
             Ok(IpcResponse::FanState(fs)) => {
                 if let Ok(mut st) = state.lock() {
                     st.fan_state = fs;
-                    st.curve_enabled = false;
+                    st.curve_edit_state = crate::state::CurveEditState::Saved;
                     st.status_message = format!("Fan mode set to {}", mode.label());
                     st.error_message = None;
                 }
@@ -405,12 +411,13 @@ fn process_command(
                 _ => {}
             }
         }
-        ServiceCommand::SetFanCurve(curve) => match client.send(&IpcRequest::SetFanCurve(curve)) {
+        ServiceCommand::SetFanCurve(curve) => match client.send(&IpcRequest::SetFanCurve(curve.clone())) {
             Ok(IpcResponse::FanState(fs)) => {
                 if let Ok(mut st) = state.lock() {
                     st.fan_state = fs;
-                    st.curve_enabled = true;
-                    st.status_message = "Custom fan curve active".into();
+                    st.saved_curve = curve;
+                    st.curve_edit_state = crate::state::CurveEditState::Active;
+                    st.status_message = "Custom fan curve applied & active".into();
                     st.error_message = None;
                 }
             }
@@ -422,8 +429,8 @@ fn process_command(
             Ok(IpcResponse::FanState(fs)) => {
                 if let Ok(mut st) = state.lock() {
                     st.fan_state = fs;
-                    st.curve_enabled = false;
-                    st.status_message = "Fan curve cleared — restored Auto".into();
+                    st.curve_edit_state = crate::state::CurveEditState::Saved;
+                    st.status_message = "Restored Auto fan control".into();
                     st.error_message = None;
                 }
             }
@@ -458,6 +465,21 @@ fn process_command(
             Err(e) => set_status("IPC error".into(), Some(e.to_string())),
             _ => {}
         },
+        ServiceCommand::RenameProfile { old_name, new_name } => {
+            match client.send(&IpcRequest::RenameProfile { old_name, new_name }) {
+                Ok(IpcResponse::ProfileList { active, profiles }) => {
+                    if let Ok(mut st) = state.lock() {
+                        st.active_profile = active;
+                        st.profiles = profiles;
+                        st.status_message = "Profile renamed".into();
+                        st.error_message = None;
+                    }
+                }
+                Ok(IpcResponse::Error { message }) => set_status("Rename failed".into(), Some(message)),
+                Err(e) => set_status("IPC error".into(), Some(e.to_string())),
+                _ => {}
+            }
+        }
         ServiceCommand::DeleteProfile(name) => match client.send(&IpcRequest::DeleteProfile { name }) {
             Ok(IpcResponse::ProfileList { active, profiles }) => {
                 if let Ok(mut st) = state.lock() {
@@ -563,6 +585,16 @@ fn process_command(
         ServiceCommand::SetSamplingIntervalMs(ms) => {
             let _ = client.send(&IpcRequest::SetSamplingIntervalMs { interval_ms: ms });
         }
+        ServiceCommand::SetSamplingMode(mode) => {
+            let _ = client.send(&IpcRequest::SetSamplingMode(mode));
+        }
+        ServiceCommand::ClearHistory => {
+            let _ = client.send(&IpcRequest::ClearHistory);
+            if let Ok(mut st) = state.lock() {
+                st.history.clear();
+                st.status_message = "Telemetry history cleared".into();
+            }
+        }
         ServiceCommand::RunCheckup => match client.send(&IpcRequest::RunCheckup) {
             Ok(IpcResponse::Checkup(items)) => {
                 if let Ok(mut st) = state.lock() {
@@ -585,4 +617,3 @@ fn process_command(
         }
     }
 }
-

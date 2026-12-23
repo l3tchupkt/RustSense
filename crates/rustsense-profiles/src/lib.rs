@@ -149,6 +149,24 @@ impl ProfileStore {
         Ok(())
     }
 
+    pub fn rename(&mut self, old_name: &str, new_name: &str) -> Result<()> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(RustSenseError::SafetyViolation("profile name cannot be empty".into()));
+        }
+        let idx = self
+            .profiles
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(old_name))
+            .ok_or_else(|| RustSenseError::ProfileNotFound(old_name.to_string()))?;
+        let was_active = self.active.eq_ignore_ascii_case(old_name);
+        self.profiles[idx].name = trimmed.to_string();
+        if was_active {
+            self.active = trimmed.to_string();
+        }
+        Ok(())
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.profiles.iter().map(|p| p.name.clone()).collect()
     }

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::capabilities::CapabilityReport;
 use crate::types::{
     AudioMode, DeviceToggles, FanControlState, FanCurve, FanMode, PerformanceMode, PowerPlanInfo,
-    ProfilePayload, SystemInfo, TelemetrySnapshot,
+    ProfilePayload, SamplingMode, SystemInfo, TelemetryPoint, TelemetrySnapshot,
 };
 
 /// Named pipe used for local IPC between `rustsense-service` and `rustsense-ui`.
@@ -17,6 +17,8 @@ pub enum IpcRequest {
     GetCapabilities,
     GetTelemetry,
     GetHistory { max_samples: usize },
+    GetCompactHistory { max_samples: usize },
+    ClearHistory,
     GetSystemInfo,
     GetFanState,
     SetFanMode { mode: FanMode },
@@ -37,9 +39,11 @@ pub enum IpcRequest {
     ListProfiles,
     GetProfiles,
     UpsertProfile(ProfilePayload),
+    RenameProfile { old_name: String, new_name: String },
     DeleteProfile { name: String },
     RunCheckup,
     SetSamplingIntervalMs { interval_ms: u64 },
+    SetSamplingMode(SamplingMode),
     Shutdown,
 }
 
@@ -52,6 +56,7 @@ pub enum IpcResponse {
     Capabilities(CapabilityReport),
     Telemetry(TelemetrySnapshot),
     History(Vec<TelemetrySnapshot>),
+    CompactHistory(Vec<TelemetryPoint>),
     SystemInfo(SystemInfo),
     FanState(FanControlState),
     FanCurve(Option<FanCurve>),

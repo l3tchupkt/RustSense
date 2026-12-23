@@ -570,16 +570,17 @@ fn probe_capabilities(agent: &AcerTcpClient, sysmon: &AcerTcpClient) -> Capabili
         };
     }
 
-    if sysmon.is_reachable() {
+    let sysmon_up = sysmon.is_reachable();
+    if sysmon_up {
         caps.telemetry_cpu = FeatureStatus::HardwareVerified;
         caps.telemetry_fans = FeatureStatus::HardwareVerified;
         caps.telemetry_network = FeatureStatus::HardwareVerified;
-    }
-    caps.telemetry_gpu = if query_nvidia_gpu().is_some() || sysmon.is_reachable() {
-        FeatureStatus::HardwareVerified
+        caps.telemetry_gpu = FeatureStatus::HardwareVerified;
+    } else if query_nvidia_gpu().is_some() {
+        caps.telemetry_gpu = FeatureStatus::HardwareVerified;
     } else {
-        FeatureStatus::Unknown
-    };
+        caps.telemetry_gpu = FeatureStatus::Unknown;
+    }
 
     caps.backlight_30s_timeout = if agent.get_updated_data("BACKLIGHT_30S").is_ok() {
         FeatureStatus::HardwareVerified

@@ -1,7 +1,8 @@
-//! All 6 compact, hardware-focused native views + compact mode renderer.
+//! All 6 interactive, compact, hardware-focused native views + 380×420 compact mode.
 
 use rustsense_core::{
-    AccentTheme, AudioMode, FanMode, FeatureStatus, PerformanceMode, TemperatureUnit,
+    AccentTheme, AudioMode, FanMode, FeatureStatus, PerformanceMode, SensorValidity,
+    TemperatureUnit,
 };
 use rustsense_fan::default_curves;
 
@@ -11,11 +12,14 @@ use crate::gfx::{
     TEXT_SECONDARY,
 };
 use crate::state::{
-    AppState, HitBox, RectF, Tab, UiAction, SIDEBAR_WIDTH, STATUS_BAR_HEIGHT,
+    AppState, CurveEditState, HitBox, RectF, Tab, TimeWindow, UiAction, SIDEBAR_WIDTH,
+    STATUS_BAR_HEIGHT,
 };
 
 pub fn render(gfx: &mut GfxContext, state: &mut AppState, width: f32, height: f32) {
     state.hitboxes.clear();
+    state.monitoring_chart_bounds = None;
+    state.fan_curve_plot_bounds = None;
     let accent = Rgb::new(state.accent_rgb().0, state.accent_rgb().1, state.accent_rgb().2);
 
     if state.settings.compact_mode {
@@ -28,20 +32,17 @@ pub fn render(gfx: &mut GfxContext, state: &mut AppState, width: f32, height: f3
     gfx.fill_rect(sb, BG_SIDEBAR);
     gfx.draw_line(SIDEBAR_WIDTH, 0.0, SIDEBAR_WIDTH, height - STATUS_BAR_HEIGHT, BORDER, 1.0);
 
-    // Brand mark (simple geometric bar + wordmark, no flashy logo)
     gfx.fill_rect(RectF::xywh(14.0, 16.0, 3.0, 18.0), accent);
     gfx.draw_text("RUSTSENSE", RectF::xywh(24.0, 12.0, 130.0, 26.0), FontKind::Brand, TEXT_PRIMARY, TextAlign::Left);
     gfx.draw_text(
-        if state.is_mock { "MOCK MODE" } else { "v0.2.0" },
+        if state.is_mock { "MOCK MODE" } else { "v0.3.0" },
         RectF::xywh(24.0, 34.0, 130.0, 14.0),
         FontKind::Tiny,
         if state.is_mock { AMBER } else { TEXT_MUTED },
         TextAlign::Left,
     );
-
     gfx.draw_line(14.0, 56.0, SIDEBAR_WIDTH - 14.0, 56.0, BORDER, 1.0);
 
-    // Navigation items
     let mut ny = 68.0;
     for tab in Tab::ALL {
         let item_rect = RectF::xywh(8.0, ny, SIDEBAR_WIDTH - 16.0, 32.0);
@@ -64,7 +65,6 @@ pub fn render(gfx: &mut GfxContext, state: &mut AppState, width: f32, height: f3
         ny += 35.0;
     }
 
-    // Bottom sidebar info + compact toggle
     let btn_compact = RectF::xywh(12.0, height - STATUS_BAR_HEIGHT - 84.0, SIDEBAR_WIDTH - 24.0, 26.0);
     draw_button(gfx, state, btn_compact, "Compact Mode", false, accent);
     state.hitboxes.push(HitBox { rect: btn_compact, action: UiAction::ToggleCompact });
@@ -91,7 +91,6 @@ pub fn render(gfx: &mut GfxContext, state: &mut AppState, width: f32, height: f3
         TextAlign::Left,
     );
 
-    // Main content viewport
     let content = RectF::new(SIDEBAR_WIDTH + 18.0, 14.0, width - 18.0, height - STATUS_BAR_HEIGHT - 12.0);
     match state.active_tab {
         Tab::Home => render_home(gfx, state, content, accent),
@@ -113,96 +112,124 @@ pub fn render(gfx: &mut GfxContext, state: &mut AppState, width: f32, height: f3
     };
     gfx.draw_text(
         status_txt,
-        RectF::xywh(12.0, height - STATUS_BAR_HEIGHT, width - 220.0, STATUS_BAR_HEIGHT),
+        RectF::xywh(12.0, height - STATUS_BAR_HEIGHT, width - 250.0, STATUS_BAR_HEIGHT),
         FontKind::Tiny,
         status_col,
         TextAlign::Left,
     );
-    let src = state.latest.as_ref().map(|t| t.source_tag.as_str()).unwrap_or("no data");
+    let validity = state.sensor_validity(state.latest.is_some());
+    let right_lbl = format!(
+        "{}  •  {}",
+        validity.label(),
+        state.latest.as_ref().map(|t| t.source_tag.as_str()).unwrap_or("offline"),
+    );
     gfx.draw_text(
-        src,
-        RectF::xywh(width - 210.0, height - STATUS_BAR_HEIGHT, 198.0, STATUS_BAR_HEIGHT),
+        &right_lbl,
+        RectF::xywh(width - 240.0, height - STATUS_BAR_HEIGHT, 228.0, STATUS_BAR_HEIGHT),
         FontKind::Tiny,
-        TEXT_MUTED,
+        match validity {
+            SensorValidity::Available => TEXT_MUTED,
+            SensorValidity::Stale => AMBER,
+            _ => RED,
+        },
         TextAlign::Right,
     );
 }
 
 fn render_compact(gfx: &mut GfxContext, state: &mut AppState, w: f32, h: f32, accent: Rgb) {
-    gfx.fill_rect(RectF::xywh(0.0, 0.0, w, 36.0), BG_SIDEBAR);
-    gfx.draw_line(0.0, 36.0, w, 36.0, BORDER, 1.0);
-    gfx.fill_rect(RectF::xywh(12.0, 10.0, 3.0, 16.0), accent);
-    gfx.draw_text("RUSTSENSE", RectF::xywh(20.0, 6.0, 150.0, 24.0), FontKind::Brand, TEXT_PRIMARY, TextAlign::Left);
-    let expand = RectF::xywh(w - 88.0, 6.0, 76.0, 24.0);
+    gfx.fill_rect(RectF::xywh(0.0, 0.0, w, 34.0), BG_SIDEBAR);
+    gfx.draw_line(0.0, 34.0, w, 34.0, BORDER, 1.0);
+    gfx.fill_rect(RectF::xywh(10.0, 9.0, 3.0, 16.0), accent);
+    gfx.draw_text("RUSTSENSE", RectF::xywh(18.0, 5.0, 140.0, 24.0), FontKind::Brand, TEXT_PRIMARY, TextAlign::Left);
+    let expand = RectF::xywh(w - 82.0, 5.0, 72.0, 24.0);
     draw_button(gfx, state, expand, "Full View", false, accent);
     state.hitboxes.push(HitBox { rect: expand, action: UiAction::ToggleCompact });
 
     let latest = state.latest.as_ref();
     let cpu_t = latest.and_then(|t| t.cpu_temp_c);
     let gpu_t = latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.temperature_c);
-    let col_w = (w - 36.0) / 2.0;
+    let col_w = (w - 30.0) / 2.0;
 
-    draw_compact_cell(gfx, 12.0, 48.0, col_w, 72.0, "CPU TEMP", &state.format_temp(cpu_t), &fmt_pct_clk(latest.map(|t| t.cpu_usage_pct), latest.and_then(|t| t.cpu_freq_mhz)), temp_rgb(cpu_t, accent));
-    draw_compact_cell(gfx, 24.0 + col_w, 48.0, col_w, 72.0, "GPU TEMP", &state.format_temp(gpu_t), &fmt_pct_clk(latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.usage_pct), latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.clock_mhz.map(|c| c as f32))), temp_rgb(gpu_t, BLUE));
-    draw_compact_cell(gfx, 12.0, 130.0, col_w, 66.0, "CPU FAN", &fmt_rpm(latest.and_then(|t| t.cpu_fan_rpm)), state.fan_state.mode.label(), TEXT_PRIMARY);
-    draw_compact_cell(gfx, 24.0 + col_w, 130.0, col_w, 66.0, "GPU FAN", &fmt_rpm(latest.and_then(|t| t.gpu_fan_rpm)), state.fan_state.mode.label(), TEXT_PRIMARY);
-    draw_compact_cell(gfx, 12.0, 206.0, col_w, 66.0, "MEMORY", &latest.map(|t| format!("{:.1}%", t.ram_usage_pct)).unwrap_or_else(|| "N/A".into()), &latest.map(|t| format!("{:.1}/{:.1} GB", t.ram_used_mb/1024.0, t.ram_total_mb/1024.0)).unwrap_or_else(|| "N/A".into()), TEXT_PRIMARY);
+    draw_compact_cell(gfx, 10.0, 44.0, col_w, 66.0, "CPU", &state.format_temp(cpu_t), &fmt_pct_opt(latest.map(|t| t.cpu_usage_pct)), temp_rgb(cpu_t, accent));
+    draw_compact_cell(gfx, 20.0 + col_w, 44.0, col_w, 66.0, "GPU", &state.format_temp(gpu_t), &fmt_pct_opt(latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.usage_pct)), temp_rgb(gpu_t, BLUE));
+    draw_compact_cell(gfx, 10.0, 118.0, col_w, 58.0, "CPU FAN", &fmt_rpm(latest.and_then(|t| t.cpu_fan_rpm)), state.fan_state.mode.label(), TEXT_PRIMARY);
+    draw_compact_cell(gfx, 20.0 + col_w, 118.0, col_w, 58.0, "GPU FAN", &fmt_rpm(latest.and_then(|t| t.gpu_fan_rpm)), state.fan_state.mode.label(), TEXT_PRIMARY);
+    draw_compact_cell(gfx, 10.0, 184.0, col_w, 58.0, "RAM", &latest.map(|t| format!("{:.1}%", t.ram_usage_pct)).unwrap_or_else(|| "N/A".into()), &latest.map(|t| format!("{:.1}/{:.1} GB", t.ram_used_mb/1024.0, t.ram_total_mb/1024.0)).unwrap_or_else(|| "N/A".into()), TEXT_PRIMARY);
     let batt_v = latest.and_then(|t| t.battery.percent).map(|p| format!("{p}%")).unwrap_or_else(|| "N/A".into());
     let batt_s = latest.map(|t| if t.battery.ac_online { "AC Online" } else { "Battery" }).unwrap_or("N/A");
-    draw_compact_cell(gfx, 24.0 + col_w, 206.0, col_w, 66.0, "BATTERY", &batt_v, batt_s, GREEN);
+    draw_compact_cell(gfx, 20.0 + col_w, 184.0, col_w, 58.0, "POWER", &batt_v, batt_s, GREEN);
 
-    // Quick fan & profile buttons
-    gfx.draw_text("FAN MODE", RectF::xywh(12.0, 286.0, 120.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    let bw = (w - 40.0) / 3.0;
+    // Profile line
+    let prof_txt = format!(
+        "Profile: {}",
+        if state.active_profile.is_empty() { "None" } else { state.active_profile.as_str() }
+    );
+    gfx.draw_text(&prof_txt, RectF::xywh(10.0, 252.0, w - 20.0, 20.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
+
+    // Fan mode buttons
+    gfx.draw_text("FAN MODE", RectF::xywh(10.0, 278.0, 120.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    let bw = (w - 32.0) / 3.0;
     for (i, m) in [FanMode::Auto, FanMode::Max, FanMode::Custom].iter().enumerate() {
-        let r = RectF::xywh(12.0 + i as f32 * (bw + 8.0), 306.0, bw, 28.0);
+        let r = RectF::xywh(10.0 + i as f32 * (bw + 6.0), 296.0, bw, 28.0);
         draw_button(gfx, state, r, m.label(), state.fan_state.mode == *m, accent);
         state.hitboxes.push(HitBox { rect: r, action: UiAction::SetFanMode(*m) });
     }
 
-    gfx.draw_text("SCENARIO", RectF::xywh(12.0, 348.0, 120.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    let mut py = 368.0;
-    for p in state.profiles.iter().take(3) {
-        let r = RectF::xywh(12.0, py, w - 24.0, 28.0);
-        draw_button(gfx, state, r, &p.name, state.active_profile == p.name, accent);
+    // Quick profile row
+    gfx.draw_text("SCENARIO", RectF::xywh(10.0, 336.0, 120.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    let pw = (w - 32.0) / 3.0;
+    for (i, p) in state.profiles.iter().take(3).enumerate() {
+        let r = RectF::xywh(10.0 + i as f32 * (pw + 6.0), 354.0, pw, 26.0);
+        let short = match p.name.as_str() {
+            "Quiet Occasion" => "Quiet",
+            other => other,
+        };
+        draw_button(gfx, state, r, short, state.active_profile == p.name, accent);
         state.hitboxes.push(HitBox { rect: r, action: UiAction::ApplyProfile(p.name.clone()) });
-        py += 34.0;
     }
 
-    gfx.draw_text(
-        &state.status_message,
-        RectF::xywh(12.0, h - 24.0, w - 24.0, 20.0),
-        FontKind::Tiny,
-        TEXT_MUTED,
-        TextAlign::Left,
-    );
+    gfx.draw_text(&state.status_message, RectF::xywh(10.0, h - 22.0, w - 20.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
 }
 
 fn render_home(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: Rgb) {
-    // Header
-    gfx.draw_text("Home", RectF::xywh(area.left, area.top, 200.0, 26.0), FontKind::Title, TEXT_PRIMARY, TextAlign::Left);
+    gfx.draw_text("Home", RectF::xywh(area.left, area.top, 140.0, 26.0), FontKind::Title, TEXT_PRIMARY, TextAlign::Left);
+
+    // Compact secondary-metric visibility toggles in top-right header
+    let mut tx = area.right - 224.0;
+    for (id, lbl, on) in [
+        ("ram", "RAM", state.home_secondary.ram),
+        ("sys", "SYS", state.home_secondary.sys_temp),
+        ("pwr", "PWR", state.home_secondary.gpu_power),
+        ("batt", "BAT", state.home_secondary.battery),
+    ] {
+        let r = RectF::xywh(tx, area.top + 4.0, 42.0, 20.0);
+        draw_button(gfx, state, r, lbl, on, BORDER_STRONG);
+        state.hitboxes.push(HitBox { rect: r, action: UiAction::ToggleHomeSecondary(id) });
+        tx += 46.0;
+    }
     if !state.service_connected {
-        let r = RectF::xywh(area.right - 110.0, area.top + 1.0, 110.0, 26.0);
+        let r = RectF::xywh(area.right - 104.0, area.top + 32.0, 104.0, 24.0);
         draw_button(gfx, state, r, "Reconnect", true, accent);
         state.hitboxes.push(HitBox { rect: r, action: UiAction::ReconnectService });
-    } else {
-        let ac_txt = state.latest.as_ref().map(|t| if t.battery.ac_online { "AC Plugged In" } else { "On Battery" }).unwrap_or("—");
-        gfx.draw_text(ac_txt, RectF::xywh(area.right - 140.0, area.top + 4.0, 140.0, 20.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Right);
     }
 
     let latest = state.latest.as_ref();
     let y0 = area.top + 38.0;
     let gap = 12.0;
     let dial_w = (area.width() - gap) / 2.0;
-    let dial_h = 196.0;
+    let dial_h = 192.0;
 
-    // Primary CPU & GPU radial clock/temp panels (compact hardware dial inspired by NitroSense)
+    // Interactive CPU & GPU primary panels
     let cpu_rect = RectF::xywh(area.left, y0, dial_w, dial_h);
     let gpu_rect = RectF::xywh(area.left + dial_w + gap, y0, dial_w, dial_h);
+    let cpu_hov = is_hovered(state, cpu_rect);
+    let gpu_hov = is_hovered(state, gpu_rect);
+
     draw_hw_dial_panel(
         gfx,
         cpu_rect,
-        "CPU",
+        cpu_hov,
+        "CPU  ›",
         latest.and_then(|t| t.cpu_freq_mhz).map(|f| format!("{f:.0}")).as_deref(),
         "MHz",
         &state.format_temp(latest.and_then(|t| t.cpu_temp_c)),
@@ -211,10 +238,16 @@ fn render_home(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: 
         latest.and_then(|t| t.cpu_freq_mhz.zip(t.cpu_max_freq_mhz).map(|(c, m)| (c / m.max(1.0)).clamp(0.0, 1.0))).unwrap_or(0.0),
         accent,
     );
+    // Clickable sub-regions on CPU panel
+    state.hitboxes.push(HitBox { rect: cpu_rect, action: UiAction::FocusMonitoring { focus: "cpu" } });
+    state.hitboxes.push(HitBox { rect: RectF::xywh(cpu_rect.left + 170.0, cpu_rect.top + 36.0, 140.0, 48.0), action: UiAction::FocusMonitoring { focus: "thermal" } });
+    state.hitboxes.push(HitBox { rect: RectF::xywh(cpu_rect.left + 170.0, cpu_rect.top + 132.0, 140.0, 44.0), action: UiAction::SelectTab(Tab::FanControl) });
+
     draw_hw_dial_panel(
         gfx,
         gpu_rect,
-        "GPU",
+        gpu_hov,
+        "GPU  ›",
         latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.clock_mhz).map(|c| c.to_string()).as_deref(),
         "MHz",
         &state.format_temp(latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.temperature_c)),
@@ -223,60 +256,85 @@ fn render_home(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: 
         latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.clock_mhz.zip(g.max_clock_mhz).map(|(c, m)| (c as f32 / m.max(1) as f32).clamp(0.0, 1.0))).unwrap_or(0.0),
         BLUE,
     );
+    state.hitboxes.push(HitBox { rect: gpu_rect, action: UiAction::FocusMonitoring { focus: "gpu" } });
+    state.hitboxes.push(HitBox { rect: RectF::xywh(gpu_rect.left + 170.0, gpu_rect.top + 36.0, 140.0, 48.0), action: UiAction::FocusMonitoring { focus: "thermal" } });
+    state.hitboxes.push(HitBox { rect: RectF::xywh(gpu_rect.left + 170.0, gpu_rect.top + 132.0, 140.0, 44.0), action: UiAction::SelectTab(Tab::FanControl) });
 
-    // Compact 4-column metric strip (no giant cards!)
-    let sy = y0 + dial_h + 12.0;
-    let cw = (area.width() - gap * 3.0) / 4.0;
-    let ch = 68.0;
-
-    let ram_val = latest.map(|t| format!("{:.1}%", t.ram_usage_pct)).unwrap_or_else(|| "N/A".into());
-    let ram_sub = latest.map(|t| format!("{:.1} / {:.1} GB", t.ram_used_mb / 1024.0, t.ram_total_mb / 1024.0)).unwrap_or_else(|| "N/A".into());
-    draw_compact_cell(gfx, area.left, sy, cw, ch, "RAM", &ram_val, &ram_sub, TEXT_PRIMARY);
-
-    let sys_t = state.format_temp(latest.and_then(|t| t.sys_temp_c));
-    draw_compact_cell(gfx, area.left + (cw + gap), sy, cw, ch, "SYSTEM TEMP", &sys_t, "Chassis sensor", temp_rgb(latest.and_then(|t| t.sys_temp_c), accent));
-
-    let gpu_pwr = latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.power_watts).map(|w| format!("{w:.1} W")).unwrap_or_else(|| "N/A".into());
-    let vram_sub = latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.vram_used_mb.zip(g.vram_total_mb)).map(|(u, tot)| format!("{u} / {tot} MiB")).unwrap_or_else(|| "VRAM N/A".into());
-    draw_compact_cell(gfx, area.left + (cw + gap) * 2.0, sy, cw, ch, "GPU POWER", &gpu_pwr, &vram_sub, TEXT_PRIMARY);
-
-    let batt_val = latest.and_then(|t| t.battery.percent).map(|p| format!("{p}%")).unwrap_or_else(|| "N/A".into());
-    let batt_sub = match latest {
-        Some(t) => match (t.battery.ac_online, t.battery.cycle_count) {
-            (true, Some(c)) => format!("AC • {c} cycles"),
-            (false, Some(c)) => format!("Battery • {c} cycles"),
-            (true, None) => "AC Online".into(),
-            (false, None) => "Discharging".into(),
-        },
-        None => "N/A".into(),
-    };
-    draw_compact_cell(gfx, area.left + (cw + gap) * 3.0, sy, cw, ch, "BATTERY", &batt_val, &batt_sub, GREEN);
-
-    // Quick Scenario & Fan control strip
-    let qy = sy + ch + 14.0;
-    let q_panel = RectF::xywh(area.left, qy, area.width(), 92.0);
-    gfx.fill_round_rect(q_panel, 3.0, BG_PANEL);
-    gfx.draw_round_rect(q_panel, 3.0, BORDER, 1.0);
-
-    gfx.draw_text("SCENARIO", RectF::xywh(area.left + 14.0, qy + 10.0, 90.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    let mut px = area.left + 14.0;
-    for p in state.profiles.iter().take(4) {
-        let r = RectF::xywh(px, qy + 32.0, 128.0, 28.0);
-        let active = state.active_profile == p.name;
-        draw_button(gfx, state, r, &p.name, active, accent);
-        state.hitboxes.push(HitBox { rect: r, action: UiAction::ApplyProfile(p.name.clone()) });
-        px += 136.0;
+    // Dynamic customizable secondary metric strip
+    let mut sy = y0 + dial_h + 12.0;
+    let vis_count = [
+        state.home_secondary.ram,
+        state.home_secondary.sys_temp,
+        state.home_secondary.gpu_power,
+        state.home_secondary.battery,
+    ]
+    .into_iter()
+    .filter(|&v| v)
+    .count();
+    if vis_count > 0 {
+        let ch = 66.0;
+        let cw = (area.width() - gap * (vis_count - 1) as f32) / vis_count as f32;
+        let mut cx = area.left;
+        if state.home_secondary.ram {
+            let rv = latest.map(|t| format!("{:.1}%", t.ram_usage_pct)).unwrap_or_else(|| "N/A".into());
+            let rs = latest.map(|t| format!("{:.1} / {:.1} GB", t.ram_used_mb / 1024.0, t.ram_total_mb / 1024.0)).unwrap_or_else(|| "N/A".into());
+            let r = RectF::xywh(cx, sy, cw, ch);
+            draw_compact_cell(gfx, cx, sy, cw, ch, "RAM", &rv, &rs, TEXT_PRIMARY);
+            state.hitboxes.push(HitBox { rect: r, action: UiAction::FocusMonitoring { focus: "ram" } });
+            cx += cw + gap;
+        }
+        if state.home_secondary.sys_temp {
+            let sv = state.format_temp(latest.and_then(|t| t.sys_temp_c));
+            let r = RectF::xywh(cx, sy, cw, ch);
+            draw_compact_cell(gfx, cx, sy, cw, ch, "SYSTEM TEMP", &sv, "Chassis sensor", temp_rgb(latest.and_then(|t| t.sys_temp_c), accent));
+            state.hitboxes.push(HitBox { rect: r, action: UiAction::FocusMonitoring { focus: "thermal" } });
+            cx += cw + gap;
+        }
+        if state.home_secondary.gpu_power {
+            let gv = latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.power_watts).map(|w| format!("{w:.1} W")).unwrap_or_else(|| "N/A".into());
+            let gs = latest.and_then(|t| t.gpu.as_ref()).and_then(|g| g.vram_used_mb.zip(g.vram_total_mb)).map(|(u, tot)| format!("{u} / {tot} MiB")).unwrap_or_else(|| "VRAM N/A".into());
+            let r = RectF::xywh(cx, sy, cw, ch);
+            draw_compact_cell(gfx, cx, sy, cw, ch, "GPU POWER", &gv, &gs, TEXT_PRIMARY);
+            state.hitboxes.push(HitBox { rect: r, action: UiAction::FocusMonitoring { focus: "gpu" } });
+            cx += cw + gap;
+        }
+        if state.home_secondary.battery {
+            let bv = latest.and_then(|t| t.battery.percent).map(|p| format!("{p}%")).unwrap_or_else(|| "N/A".into());
+            let bs = match latest {
+                Some(t) => match (t.battery.ac_online, t.battery.cycle_count) {
+                    (true, Some(c)) => format!("AC • {c} cycles"),
+                    (false, Some(c)) => format!("Battery • {c} cycles"),
+                    (true, None) => "AC Online".into(),
+                    (false, None) => "Discharging".into(),
+                },
+                None => "N/A".into(),
+            };
+            let r = RectF::xywh(cx, sy, cw, ch);
+            draw_compact_cell(gfx, cx, sy, cw, ch, "BATTERY", &bv, &bs, GREEN);
+            state.hitboxes.push(HitBox { rect: r, action: UiAction::SelectTab(Tab::SystemInfo) });
+        }
+        sy += ch + 12.0;
     }
 
+    // Quick Scenario & Fan strip
+    let q_panel = RectF::xywh(area.left, sy, area.width(), 88.0);
+    gfx.fill_round_rect(q_panel, 3.0, BG_PANEL);
+    gfx.draw_round_rect(q_panel, 3.0, BORDER, 1.0);
+    gfx.draw_text("SCENARIO", RectF::xywh(area.left + 14.0, sy + 9.0, 90.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    let mut px = area.left + 14.0;
+    for p in state.profiles.iter().take(4) {
+        let r = RectF::xywh(px, sy + 30.0, 126.0, 26.0);
+        draw_button(gfx, state, r, &p.name, state.active_profile == p.name, accent);
+        state.hitboxes.push(HitBox { rect: r, action: UiAction::ApplyProfile(p.name.clone()) });
+        px += 134.0;
+    }
     let fx_right = area.right - 14.0;
-    gfx.draw_text("FAN CONTROL", RectF::xywh(fx_right - 228.0, qy + 10.0, 228.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    gfx.draw_text("FAN CONTROL", RectF::xywh(fx_right - 228.0, sy + 9.0, 228.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
     for (i, m) in [FanMode::Auto, FanMode::Max, FanMode::Custom].iter().enumerate() {
-        let r = RectF::xywh(fx_right - 228.0 + i as f32 * 78.0, qy + 32.0, 72.0, 28.0);
+        let r = RectF::xywh(fx_right - 228.0 + i as f32 * 78.0, sy + 30.0, 72.0, 26.0);
         draw_button(gfx, state, r, m.label(), state.fan_state.mode == *m, accent);
         state.hitboxes.push(HitBox { rect: r, action: UiAction::SetFanMode(*m) });
     }
-
-    // Active status summary row
     let mode_txt = format!(
         "Active: {}   |   Fan: {}   |   Audio: {}   |   Refresh: {}",
         if state.active_profile.is_empty() { "None" } else { state.active_profile.as_str() },
@@ -284,24 +342,34 @@ fn render_home(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: 
         state.toggles.sound_mode.map(|m| m.label()).unwrap_or("N/A"),
         latest.and_then(|t| t.active_refresh_hz).map(|h| format!("{h} Hz")).unwrap_or_else(|| "N/A".into()),
     );
-    gfx.draw_text(&mode_txt, RectF::xywh(area.left + 14.0, qy + 66.0, area.width() - 28.0, 18.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
+    gfx.draw_text(&mode_txt, RectF::xywh(area.left + 14.0, sy + 62.0, area.width() - 28.0, 18.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
 
-    // Compact dual sparkline preview for recent thermal trend
-    let gy = qy + 104.0;
-    let gh = (area.bottom - gy).max(90.0);
-    if gh >= 90.0 {
+    // Collapsible thermal trend panel
+    let gy = sy + 100.0;
+    let header_h = 26.0;
+    if state.home_thermal_expanded && (area.bottom - gy) >= 92.0 {
+        let gh = area.bottom - gy;
         let plot_box = RectF::xywh(area.left, gy, area.width(), gh);
         gfx.fill_round_rect(plot_box, 3.0, BG_PANEL);
         gfx.draw_round_rect(plot_box, 3.0, BORDER, 1.0);
-        gfx.draw_text("THERMAL TREND", RectF::xywh(area.left + 14.0, gy + 8.0, 140.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-        gfx.draw_text("CPU", RectF::xywh(area.right - 92.0, gy + 8.0, 34.0, 16.0), FontKind::Tiny, accent, TextAlign::Right);
-        gfx.draw_text("GPU", RectF::xywh(area.right - 48.0, gy + 8.0, 34.0, 16.0), FontKind::Tiny, BLUE, TextAlign::Right);
+        gfx.draw_text("THERMAL TREND  ▾", RectF::xywh(area.left + 14.0, gy + 5.0, 160.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+        state.hitboxes.push(HitBox { rect: RectF::xywh(area.left + 8.0, gy, 170.0, header_h), action: UiAction::ToggleHomeThermal });
+        gfx.draw_text("CPU", RectF::xywh(area.right - 92.0, gy + 6.0, 34.0, 16.0), FontKind::Tiny, accent, TextAlign::Right);
+        gfx.draw_text("GPU", RectF::xywh(area.right - 48.0, gy + 6.0, 34.0, 16.0), FontKind::Tiny, BLUE, TextAlign::Right);
         let inner = RectF::new(area.left + 40.0, gy + 34.0, area.right - 14.0, gy + gh - 12.0);
-        draw_grid(gfx, inner, 30.0, 100.0, &["30°", "65°", "100°"]);
-        let cpu_s = series_from_history(&state.history, |s| s.cpu_temp_c);
-        let gpu_s = series_from_history(&state.history, |s| s.gpu.as_ref().and_then(|g| g.temperature_c));
-        draw_series(gfx, inner, &cpu_s, 30.0, 100.0, accent);
-        draw_series(gfx, inner, &gpu_s, 30.0, 100.0, BLUE);
+        draw_grid(gfx, inner, &["30°", "65°", "100°"]);
+        let slice_start = state.history.len().saturating_sub(120);
+        let recent = &state.history[slice_start..];
+        let mut cpu_pts = recent.to_vec();
+        gfx.draw_series_points(inner, &cpu_pts, 30.0, 100.0, accent, 1.6, |p| p.cpu_temp_c);
+        gfx.draw_series_points(inner, &cpu_pts, 30.0, 100.0, BLUE, 1.6, |p| p.gpu_temp_c);
+        cpu_pts.clear();
+    } else if area.bottom - gy >= header_h {
+        let bar = RectF::xywh(area.left, gy, area.width(), header_h);
+        gfx.fill_round_rect(bar, 3.0, BG_PANEL);
+        gfx.draw_round_rect(bar, 3.0, BORDER, 1.0);
+        gfx.draw_text("THERMAL TREND  ▸  (click to expand)", RectF::xywh(area.left + 14.0, gy + 4.0, 260.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+        state.hitboxes.push(HitBox { rect: bar, action: UiAction::ToggleHomeThermal });
     }
 }
 
@@ -312,8 +380,7 @@ fn render_scenario(gfx: &mut GfxContext, state: &mut AppState, area: RectF, acce
     state.hitboxes.push(HitBox { rect: create_btn, action: UiAction::CreateCustomProfile });
 
     let mut y = area.top + 38.0;
-    // Performance Mode row (honestly labeled OS Managed)
-    let mode_box = RectF::xywh(area.left, y, area.width(), 78.0);
+    let mode_box = RectF::xywh(area.left, y, area.width(), 76.0);
     gfx.fill_round_rect(mode_box, 3.0, BG_PANEL);
     gfx.draw_round_rect(mode_box, 3.0, BORDER, 1.0);
     gfx.draw_text("PERFORMANCE MODE", RectF::xywh(area.left + 14.0, y + 10.0, 160.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
@@ -321,58 +388,67 @@ fn render_scenario(gfx: &mut GfxContext, state: &mut AppState, area: RectF, acce
 
     let mw = (area.width() - 28.0 - 8.0 * 4.0) / 5.0;
     for (i, mode) in PerformanceMode::ALL.iter().enumerate() {
-        let r = RectF::xywh(area.left + 14.0 + i as f32 * (mw + 8.0), y + 34.0, mw, 32.0);
+        let r = RectF::xywh(area.left + 14.0 + i as f32 * (mw + 8.0), y + 34.0, mw, 30.0);
         draw_button(gfx, state, r, mode.label(), false, accent);
         state.hitboxes.push(HitBox { rect: r, action: UiAction::SetPerformanceMode(*mode) });
     }
-    y += 92.0;
+    y += 90.0;
 
-    // Profile cards (compact rows, no oversized tiles)
-    gfx.draw_text("SAVED PROFILES", RectF::xywh(area.left, y, 160.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    gfx.draw_text("SAVED PROFILES (click Perf/Fan pills to customize)", RectF::xywh(area.left, y, 360.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
     y += 22.0;
     for p in &state.profiles {
-        let row = RectF::xywh(area.left, y, area.width(), 58.0);
+        let row = RectF::xywh(area.left, y, area.width(), 60.0);
         let active = state.active_profile == p.name;
         gfx.fill_round_rect(row, 3.0, BG_PANEL);
         gfx.draw_round_rect(row, 3.0, if active { accent } else { BORDER }, 1.0);
         if active {
             gfx.fill_rect(RectF::xywh(row.left, row.top + 8.0, 3.0, row.height() - 16.0), accent);
         }
-        gfx.draw_text(&p.name, RectF::xywh(row.left + 14.0, row.top + 8.0, 220.0, 20.0), FontKind::BodySemi, TEXT_PRIMARY, TextAlign::Left);
-        let meta = format!(
-            "Mode: {}  •  Fan: {}  •  DTS: {}  •  WinKey: {}  •  DPS: {}",
-            p.performance_mode.label(),
-            p.fan_mode.label(),
-            p.audio_mode.label(),
-            if p.win_key_enabled { "On" } else { "Locked" },
-            if p.display_power_saver { "On" } else { "Off" },
-        );
-        gfx.draw_text(&meta, RectF::xywh(row.left + 14.0, row.top + 30.0, row.width() - 210.0, 18.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
+        gfx.draw_text(&p.name, RectF::xywh(row.left + 14.0, row.top + 8.0, 200.0, 20.0), FontKind::BodySemi, TEXT_PRIMARY, TextAlign::Left);
 
-        let apply_r = RectF::xywh(row.right - 164.0, row.top + 15.0, 74.0, 28.0);
+        // Interactive inline Perf & Fan chips
+        let perf_chip = RectF::xywh(row.left + 14.0, row.top + 32.0, 118.0, 20.0);
+        draw_button(gfx, state, perf_chip, &format!("Perf: {}", p.performance_mode.label()), false, BORDER_STRONG);
+        state.hitboxes.push(HitBox { rect: perf_chip, action: UiAction::CycleProfilePerf(p.name.clone()) });
+
+        let fan_chip = RectF::xywh(row.left + 138.0, row.top + 32.0, 96.0, 20.0);
+        draw_button(gfx, state, fan_chip, &format!("Fan: {}", p.fan_mode.label()), false, BORDER_STRONG);
+        state.hitboxes.push(HitBox { rect: fan_chip, action: UiAction::CycleProfileFan(p.name.clone()) });
+
+        let extra = format!("DTS: {}  •  DPS: {}", p.audio_mode.label(), if p.display_power_saver { "On" } else { "Off" });
+        gfx.draw_text(&extra, RectF::xywh(row.left + 244.0, row.top + 32.0, 170.0, 20.0), FontKind::Tiny, TEXT_SECONDARY, TextAlign::Left);
+
+        let is_preset = matches!(p.name.as_str(), "Daily Use" | "Gaming" | "Quiet Occasion");
+        let apply_r = RectF::xywh(row.right - 78.0, row.top + 17.0, 66.0, 26.0);
         draw_button(gfx, state, apply_r, if active { "Active" } else { "Apply" }, active, accent);
         state.hitboxes.push(HitBox { rect: apply_r, action: UiAction::ApplyProfile(p.name.clone()) });
 
-        let is_preset = matches!(p.name.as_str(), "Daily Use" | "Gaming" | "Quiet Occasion");
+        let dup_r = RectF::xywh(row.right - 142.0, row.top + 17.0, 58.0, 26.0);
+        draw_button(gfx, state, dup_r, "Clone", false, BORDER_STRONG);
+        state.hitboxes.push(HitBox { rect: dup_r, action: UiAction::DuplicateProfile(p.name.clone()) });
+
         if !is_preset {
-            let del_r = RectF::xywh(row.right - 82.0, row.top + 15.0, 68.0, 28.0);
-            draw_button(gfx, state, del_r, "Delete", false, RED);
+            let ren_r = RectF::xywh(row.right - 210.0, row.top + 17.0, 62.0, 26.0);
+            draw_button(gfx, state, ren_r, "Rename", false, BORDER_STRONG);
+            state.hitboxes.push(HitBox { rect: ren_r, action: UiAction::RenameProfile(p.name.clone()) });
+
+            let del_r = RectF::xywh(row.right - 270.0, row.top + 17.0, 54.0, 26.0);
+            draw_button(gfx, state, del_r, "Del", false, RED);
             state.hitboxes.push(HitBox { rect: del_r, action: UiAction::DeleteProfile(p.name.clone()) });
         }
+
         y += 66.0;
-        if y + 60.0 > area.bottom - 90.0 {
+        if y + 60.0 > area.bottom - 76.0 {
             break;
         }
     }
 
-    // Windows power plans list
-    let py = (y + 8.0).min(area.bottom - 120.0);
-    if area.bottom - py >= 70.0 {
-        gfx.draw_text("WINDOWS POWER PLANS", RectF::xywh(area.left, py, 200.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    let py = (y + 8.0).min(area.bottom - 70.0);
+    if area.bottom - py >= 56.0 {
+        gfx.draw_text("WINDOWS POWER PLANS", RectF::xywh(area.left, py, 200.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
         let mut bx = area.left;
-        let by = py + 22.0;
         for plan in &state.power_plans {
-            let r = RectF::xywh(bx, by, 180.0, 28.0);
+            let r = RectF::xywh(bx, py + 20.0, 180.0, 26.0);
             if r.right > area.right {
                 break;
             }
@@ -392,25 +468,22 @@ fn render_fans(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: 
 
     let mut y = area.top + 38.0;
     if state.fan_state.emergency_override_active {
-        let warn = RectF::xywh(area.left, y, area.width(), 28.0);
+        let warn = RectF::xywh(area.left, y, area.width(), 26.0);
         gfx.fill_round_rect(warn, 3.0, Rgb::new(66, 20, 20));
         gfx.draw_round_rect(warn, 3.0, RED, 1.0);
-        gfx.draw_text("EMERGENCY THERMAL OVERRIDE ACTIVE — fans forced to Max (92°C CPU / 86°C GPU guard)", RectF::xywh(area.left + 12.0, y, area.width() - 24.0, 28.0), FontKind::Small, RED, TextAlign::Left);
-        y += 36.0;
+        gfx.draw_text("EMERGENCY THERMAL OVERRIDE ACTIVE — fans forced to Max (92°C CPU / 86°C GPU guard)", RectF::xywh(area.left + 12.0, y, area.width() - 24.0, 26.0), FontKind::Small, RED, TextAlign::Left);
+        y += 34.0;
     }
 
-    // RPM & Mode row
-    let top_box = RectF::xywh(area.left, y, area.width(), 126.0);
+    let top_box = RectF::xywh(area.left, y, area.width(), 124.0);
     gfx.fill_round_rect(top_box, 3.0, BG_PANEL);
     gfx.draw_round_rect(top_box, 3.0, BORDER, 1.0);
 
     let latest = state.latest.as_ref();
-    let cpu_rpm = fmt_rpm(latest.and_then(|t| t.cpu_fan_rpm));
-    let gpu_rpm = fmt_rpm(latest.and_then(|t| t.gpu_fan_rpm));
     gfx.draw_text("CPU FAN", RectF::xywh(area.left + 16.0, y + 10.0, 100.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    gfx.draw_text(&cpu_rpm, RectF::xywh(area.left + 16.0, y + 26.0, 150.0, 26.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
+    gfx.draw_text(&fmt_rpm(latest.and_then(|t| t.cpu_fan_rpm)), RectF::xywh(area.left + 16.0, y + 26.0, 150.0, 26.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
     gfx.draw_text("GPU FAN", RectF::xywh(area.left + 180.0, y + 10.0, 100.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    gfx.draw_text(&gpu_rpm, RectF::xywh(area.left + 180.0, y + 26.0, 150.0, 26.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
+    gfx.draw_text(&fmt_rpm(latest.and_then(|t| t.gpu_fan_rpm)), RectF::xywh(area.left + 180.0, y + 26.0, 150.0, 26.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
 
     for (i, m) in [FanMode::Auto, FanMode::Max, FanMode::Custom].iter().enumerate() {
         let r = RectF::xywh(area.right - 266.0 + i as f32 * 86.0, y + 18.0, 78.0, 28.0);
@@ -418,66 +491,96 @@ fn render_fans(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: 
         state.hitboxes.push(HitBox { rect: r, action: UiAction::SetFanMode(*m) });
     }
 
-    // Manual CPU & GPU duty sliders (safety floor 30%)
     let slider_x = area.left + 120.0;
     let slider_w = (area.width() - 250.0).max(160.0);
 
-    gfx.draw_text(&format!("CPU Target: {}%", state.cpu_slider_pct), RectF::xywh(area.left + 16.0, y + 66.0, 104.0, 20.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
-    let cpu_sl = RectF::xywh(slider_x, y + 66.0, slider_w, 20.0);
+    gfx.draw_text(&format!("CPU Target: {}%", state.cpu_slider_pct), RectF::xywh(area.left + 16.0, y + 64.0, 104.0, 20.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
+    let cpu_sl = RectF::xywh(slider_x, y + 64.0, slider_w, 20.0);
     draw_slider(gfx, cpu_sl, state.cpu_slider_pct, 30, 100, accent);
     state.hitboxes.push(HitBox { rect: cpu_sl, action: UiAction::DragCpuSlider });
-    let apply_cpu = RectF::xywh(slider_x + slider_w + 12.0, y + 64.0, 96.0, 24.0);
+    let apply_cpu = RectF::xywh(slider_x + slider_w + 12.0, y + 62.0, 96.0, 24.0);
     draw_button(gfx, state, apply_cpu, "Apply CPU", false, accent);
     state.hitboxes.push(HitBox { rect: apply_cpu, action: UiAction::ApplyCpuFan });
 
-    gfx.draw_text(&format!("GPU Target: {}%", state.gpu_slider_pct), RectF::xywh(area.left + 16.0, y + 94.0, 104.0, 20.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
-    let gpu_sl = RectF::xywh(slider_x, y + 94.0, slider_w, 20.0);
+    gfx.draw_text(&format!("GPU Target: {}%", state.gpu_slider_pct), RectF::xywh(area.left + 16.0, y + 92.0, 104.0, 20.0), FontKind::Small, TEXT_SECONDARY, TextAlign::Left);
+    let gpu_sl = RectF::xywh(slider_x, y + 92.0, slider_w, 20.0);
     draw_slider(gfx, gpu_sl, state.gpu_slider_pct, 30, 100, BLUE);
     state.hitboxes.push(HitBox { rect: gpu_sl, action: UiAction::DragGpuSlider });
-    let apply_gpu = RectF::xywh(slider_x + slider_w + 12.0, y + 92.0, 96.0, 24.0);
+    let apply_gpu = RectF::xywh(slider_x + slider_w + 12.0, y + 90.0, 96.0, 24.0);
     draw_button(gfx, state, apply_gpu, "Apply GPU", false, BLUE);
     state.hitboxes.push(HitBox { rect: apply_gpu, action: UiAction::ApplyGpuFan });
 
-    y += 140.0;
+    y += 136.0;
 
-    // Editable Fan Curve panel (compact interactive Direct2D plot)
     let curve_h = (area.bottom - y).max(200.0);
     let cbox = RectF::xywh(area.left, y, area.width(), curve_h);
     gfx.fill_round_rect(cbox, 3.0, BG_PANEL);
     gfx.draw_round_rect(cbox, 3.0, BORDER, 1.0);
 
-    gfx.draw_text("FAN CURVE (drag points to edit)", RectF::xywh(area.left + 14.0, y + 10.0, 220.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    gfx.draw_text("CURVE", RectF::xywh(area.left + 14.0, y + 10.0, 50.0, 18.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    let (badge_bg, badge_fg) = match state.curve_edit_state {
+        CurveEditState::Saved => (BG_CONTROL, TEXT_SECONDARY),
+        CurveEditState::Pending => (Rgb::new(56, 44, 18), AMBER),
+        CurveEditState::Active => (Rgb::new(18, 48, 32), GREEN),
+    };
+    let badge_r = RectF::xywh(area.left + 64.0, y + 9.0, 62.0, 18.0);
+    gfx.fill_round_rect(badge_r, 2.0, badge_bg);
+    gfx.draw_text(state.curve_edit_state.label(), badge_r, FontKind::Tiny, badge_fg, TextAlign::Center);
+
     let presets = default_curves();
     for (i, c) in presets.iter().enumerate() {
-        let r = RectF::xywh(area.left + 230.0 + i as f32 * 82.0, y + 8.0, 76.0, 22.0);
+        let r = RectF::xywh(area.left + 138.0 + i as f32 * 78.0, y + 8.0, 72.0, 22.0);
         draw_button(gfx, state, r, &c.name, state.curve_preset_idx == i, accent);
         state.hitboxes.push(HitBox { rect: r, action: UiAction::SelectCurvePreset(i) });
     }
-    let btn_curve_apply = RectF::xywh(area.right - 206.0, y + 8.0, 96.0, 22.0);
-    draw_button(gfx, state, btn_curve_apply, if state.curve_enabled { "Curve Active" } else { "Apply Curve" }, state.curve_enabled, accent);
-    state.hitboxes.push(HitBox { rect: btn_curve_apply, action: UiAction::ApplyActiveCurve });
-    let btn_curve_clear = RectF::xywh(area.right - 102.0, y + 8.0, 88.0, 22.0);
-    draw_button(gfx, state, btn_curve_clear, "Clear", false, TEXT_SECONDARY);
-    state.hitboxes.push(HitBox { rect: btn_curve_clear, action: UiAction::ClearFanCurve });
+
+    let add_pt = RectF::xywh(area.right - 344.0, y + 8.0, 54.0, 22.0);
+    draw_button(gfx, state, add_pt, "+ Pt", false, BORDER_STRONG);
+    state.hitboxes.push(HitBox { rect: add_pt, action: UiAction::AddCurvePoint });
+    let rem_pt = RectF::xywh(area.right - 284.0, y + 8.0, 54.0, 22.0);
+    draw_button(gfx, state, rem_pt, "- Pt", false, BORDER_STRONG);
+    state.hitboxes.push(HitBox { rect: rem_pt, action: UiAction::RemoveCurvePoint });
+    let reset_r = RectF::xywh(area.right - 224.0, y + 8.0, 54.0, 22.0);
+    draw_button(gfx, state, reset_r, "Reset", false, BORDER_STRONG);
+    state.hitboxes.push(HitBox { rect: reset_r, action: UiAction::ResetCurve });
+    let apply_r = RectF::xywh(area.right - 164.0, y + 8.0, 86.0, 22.0);
+    draw_button(
+        gfx,
+        state,
+        apply_r,
+        if state.curve_edit_state == CurveEditState::Active { "Active" } else { "Apply Curve" },
+        state.curve_edit_state == CurveEditState::Active || state.curve_edit_state == CurveEditState::Pending,
+        accent,
+    );
+    state.hitboxes.push(HitBox { rect: apply_r, action: UiAction::ApplyActiveCurve });
+    let clr_r = RectF::xywh(area.right - 72.0, y + 8.0, 58.0, 22.0);
+    draw_button(gfx, state, clr_r, "Clear", false, TEXT_SECONDARY);
+    state.hitboxes.push(HitBox { rect: clr_r, action: UiAction::ClearFanCurve });
 
     let plot = RectF::new(area.left + 44.0, y + 40.0, area.right - 20.0, y + curve_h - 46.0);
-    draw_grid(gfx, plot, 0.0, 100.0, &["0%", "50%", "100%"]);
-    // Temperature X labels
+    state.fan_curve_plot_bounds = Some(plot);
+    draw_grid(gfx, plot, &["0%", "50%", "100%"]);
     for temp in [30, 50, 70, 90, 100] {
         let frac = (temp as f32 - 30.0) / 70.0;
         let x = plot.left + frac * plot.width();
         gfx.draw_text(&format!("{temp}°C"), RectF::xywh(x - 18.0, plot.bottom + 2.0, 36.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Center);
     }
 
-    // Draw curve polyline & draggable point handles
+    // Current temperature indicator vertical line
+    if let Some(cur_t) = latest.and_then(|t| t.cpu_temp_c) {
+        let fx = ((cur_t - 30.0) / 70.0).clamp(0.0, 1.0);
+        let lx = plot.left + fx * plot.width();
+        gfx.draw_line(lx, plot.top, lx, plot.bottom, Rgb::new(82, 92, 112), 1.0);
+    }
+
     let pts: Vec<(f32, f32)> = state
         .active_curve
         .points
         .iter()
         .map(|p| {
             let x = plot.left + ((p.temp_c - 30.0) / 70.0).clamp(0.0, 1.0) * plot.width();
-            let y = plot.bottom - (p.speed_pct as f32 / 100.0).clamp(0.0, 1.0) * plot.height();
-            (x, y)
+            let py = plot.bottom - (p.speed_pct as f32 / 100.0).clamp(0.0, 1.0) * plot.height();
+            (x, py)
         })
         .collect();
     gfx.draw_polyline(&pts, accent, 2.0);
@@ -491,11 +594,10 @@ fn render_fans(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: 
         });
     }
 
-    // Compact numeric point table below plot
     let mut summary = String::new();
     for p in &state.active_curve.points {
         if !summary.is_empty() {
-            summary.push_str("   •   ");
+            summary.push_str("  •  ");
         }
         summary.push_str(&format!("{:.0}°C → {}%", p.temp_c, p.speed_pct));
     }
@@ -503,10 +605,40 @@ fn render_fans(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: 
 }
 
 fn render_monitoring(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accent: Rgb) {
-    gfx.draw_text("Monitoring", RectF::xywh(area.left, area.top, 200.0, 26.0), FontKind::Title, TEXT_PRIMARY, TextAlign::Left);
-    let export_btn = RectF::xywh(area.right - 104.0, area.top + 1.0, 104.0, 26.0);
+    gfx.draw_text("Monitoring", RectF::xywh(area.left, area.top, 160.0, 26.0), FontKind::Title, TEXT_PRIMARY, TextAlign::Left);
+
+    // Top controls: Time window, Zoom, Pause/Resume, Clear, Export CSV
+    let mut rx = area.right - 84.0;
+    let export_btn = RectF::xywh(rx, area.top + 1.0, 84.0, 24.0);
     draw_button(gfx, state, export_btn, "Export CSV", false, accent);
     state.hitboxes.push(HitBox { rect: export_btn, action: UiAction::ExportCsv });
+
+    rx -= 58.0;
+    let clr_btn = RectF::xywh(rx, area.top + 1.0, 52.0, 24.0);
+    draw_button(gfx, state, clr_btn, "Clear", false, BORDER_STRONG);
+    state.hitboxes.push(HitBox { rect: clr_btn, action: UiAction::ClearHistory });
+
+    rx -= 70.0;
+    let pause_btn = RectF::xywh(rx, area.top + 1.0, 64.0, 24.0);
+    draw_button(gfx, state, pause_btn, if state.history_paused { "Resume" } else { "Pause" }, state.history_paused, AMBER);
+    state.hitboxes.push(HitBox { rect: pause_btn, action: UiAction::TogglePauseHistory });
+
+    rx -= 32.0;
+    let z_in = RectF::xywh(rx, area.top + 1.0, 26.0, 24.0);
+    draw_button(gfx, state, z_in, "+", false, BORDER_STRONG);
+    state.hitboxes.push(HitBox { rect: z_in, action: UiAction::ZoomIn });
+
+    rx -= 32.0;
+    let z_out = RectF::xywh(rx, area.top + 1.0, 26.0, 24.0);
+    draw_button(gfx, state, z_out, "-", false, BORDER_STRONG);
+    state.hitboxes.push(HitBox { rect: z_out, action: UiAction::ZoomOut });
+
+    for win in TimeWindow::ALL.iter().rev() {
+        rx -= 40.0;
+        let wr = RectF::xywh(rx, area.top + 1.0, 34.0, 24.0);
+        draw_button(gfx, state, wr, win.label(), state.time_window == *win, accent);
+        state.hitboxes.push(HitBox { rect: wr, action: UiAction::SelectTimeWindow(*win) });
+    }
 
     // Metric toggle chips
     let toggles: [(&str, &str, bool, Rgb); 10] = [
@@ -524,67 +656,98 @@ fn render_monitoring(gfx: &mut GfxContext, state: &mut AppState, area: RectF, ac
     let mut tx = area.left;
     let ty = area.top + 34.0;
     for (id, label, on, col) in toggles {
-        let w = (label.len() as f32 * 6.8 + 18.0).max(58.0);
+        let w = (label.len() as f32 * 6.8 + 16.0).max(56.0);
         if tx + w > area.right {
             break;
         }
         let r = RectF::xywh(tx, ty, w, 22.0);
         draw_button(gfx, state, r, label, on, col);
         state.hitboxes.push(HitBox { rect: r, action: UiAction::ToggleMetric(id) });
-        tx += w + 6.0;
+        tx += w + 5.0;
     }
 
     let chart_top = ty + 32.0;
-    let chart_h = ((area.bottom - chart_top - 24.0) / 3.0).max(90.0);
+    let chart_h = ((area.bottom - chart_top - 22.0) / 3.0).max(88.0);
+    let inner_x0 = area.left + 42.0;
+    let inner_x1 = area.right - 12.0;
+    let full_charts_bounds = RectF::new(inner_x0, chart_top, inner_x1, chart_top + chart_h * 3.0 + 20.0);
+    state.monitoring_chart_bounds = Some(full_charts_bounds);
 
-    // Chart 1: Temperatures
+    // Clone slice cheaply (~60B * N, bounded) — actually copy just needed window
+    let visible: Vec<rustsense_core::TelemetryPoint> = state.visible_history().to_vec();
+
     let r1 = RectF::xywh(area.left, chart_top, area.width(), chart_h);
-    draw_chart_panel(gfx, r1, &format!("TEMPERATURES ({})", state.settings.temperature_unit.suffix()), 30.0, 100.0, &["30°", "65°", "100°"]);
-    let p1 = RectF::new(r1.left + 42.0, r1.top + 24.0, r1.right - 12.0, r1.bottom - 10.0);
+    draw_chart_panel(gfx, r1, &format!("TEMPERATURES ({})", state.settings.temperature_unit.suffix()), &["30°", "65°", "100°"]);
+    let p1 = RectF::new(inner_x0, r1.top + 24.0, inner_x1, r1.bottom - 10.0);
     if state.metrics.cpu_temp {
-        draw_series(gfx, p1, &series_from_history(&state.history, |s| s.cpu_temp_c), 30.0, 100.0, accent);
+        gfx.draw_series_points(p1, &visible, 30.0, 100.0, accent, 1.6, |p| p.cpu_temp_c);
     }
     if state.metrics.gpu_temp {
-        draw_series(gfx, p1, &series_from_history(&state.history, |s| s.gpu.as_ref().and_then(|g| g.temperature_c)), 30.0, 100.0, BLUE);
+        gfx.draw_series_points(p1, &visible, 30.0, 100.0, BLUE, 1.6, |p| p.gpu_temp_c);
     }
     if state.metrics.sys_temp {
-        draw_series(gfx, p1, &series_from_history(&state.history, |s| s.sys_temp_c), 30.0, 100.0, AMBER);
+        gfx.draw_series_points(p1, &visible, 30.0, 100.0, AMBER, 1.5, |p| p.sys_temp_c);
     }
 
-    // Chart 2: Utilization
     let r2 = RectF::xywh(area.left, chart_top + chart_h + 10.0, area.width(), chart_h);
-    draw_chart_panel(gfx, r2, "UTILIZATION (%)", 0.0, 100.0, &["0%", "50%", "100%"]);
-    let p2 = RectF::new(r2.left + 42.0, r2.top + 24.0, r2.right - 12.0, r2.bottom - 10.0);
+    draw_chart_panel(gfx, r2, "UTILIZATION (%)", &["0%", "50%", "100%"]);
+    let p2 = RectF::new(inner_x0, r2.top + 24.0, inner_x1, r2.bottom - 10.0);
     if state.metrics.cpu_usage {
-        draw_series(gfx, p2, &series_from_history(&state.history, |s| Some(s.cpu_usage_pct)), 0.0, 100.0, accent);
+        gfx.draw_series_points(p2, &visible, 0.0, 100.0, accent, 1.6, |p| Some(p.cpu_usage_pct));
     }
     if state.metrics.gpu_usage {
-        draw_series(gfx, p2, &series_from_history(&state.history, |s| s.gpu.as_ref().and_then(|g| g.usage_pct)), 0.0, 100.0, BLUE);
+        gfx.draw_series_points(p2, &visible, 0.0, 100.0, BLUE, 1.6, |p| p.gpu_usage_pct);
     }
     if state.metrics.ram_usage {
-        draw_series(gfx, p2, &series_from_history(&state.history, |s| Some(s.ram_usage_pct)), 0.0, 100.0, GREEN);
+        gfx.draw_series_points(p2, &visible, 0.0, 100.0, GREEN, 1.5, |p| Some(p.ram_usage_pct));
     }
 
-    // Chart 3: Fans / Clocks
     let r3 = RectF::xywh(area.left, chart_top + (chart_h + 10.0) * 2.0, area.width(), chart_h);
     let show_clocks = state.metrics.cpu_clock || state.metrics.gpu_clock;
     if show_clocks {
-        draw_chart_panel(gfx, r3, "CLOCKS (MHz)", 0.0, 5200.0, &["0", "2.6G", "5.2G"]);
-        let p3 = RectF::new(r3.left + 42.0, r3.top + 24.0, r3.right - 12.0, r3.bottom - 10.0);
+        draw_chart_panel(gfx, r3, "CLOCKS (MHz)", &["0", "2.6G", "5.2G"]);
+        let p3 = RectF::new(inner_x0, r3.top + 24.0, inner_x1, r3.bottom - 10.0);
         if state.metrics.cpu_clock {
-            draw_series(gfx, p3, &series_from_history(&state.history, |s| s.cpu_freq_mhz), 0.0, 5200.0, accent);
+            gfx.draw_series_points(p3, &visible, 0.0, 5200.0, accent, 1.6, |p| p.cpu_clock_mhz);
         }
         if state.metrics.gpu_clock {
-            draw_series(gfx, p3, &series_from_history(&state.history, |s| s.gpu.as_ref().and_then(|g| g.clock_mhz.map(|c| c as f32))), 0.0, 5200.0, BLUE);
+            gfx.draw_series_points(p3, &visible, 0.0, 5200.0, BLUE, 1.6, |p| p.gpu_clock_mhz);
         }
     } else {
-        draw_chart_panel(gfx, r3, "FAN SPEED (RPM)", 0.0, 6500.0, &["0", "3.2k", "6.5k"]);
-        let p3 = RectF::new(r3.left + 42.0, r3.top + 24.0, r3.right - 12.0, r3.bottom - 10.0);
+        draw_chart_panel(gfx, r3, "FAN SPEED (RPM)", &["0", "3.2k", "6.5k"]);
+        let p3 = RectF::new(inner_x0, r3.top + 24.0, inner_x1, r3.bottom - 10.0);
         if state.metrics.cpu_rpm {
-            draw_series(gfx, p3, &series_from_history(&state.history, |s| s.cpu_fan_rpm.map(|r| r as f32)), 0.0, 6500.0, accent);
+            gfx.draw_series_points(p3, &visible, 0.0, 6500.0, accent, 1.6, |p| p.cpu_fan_rpm.map(|r| r as f32));
         }
         if state.metrics.gpu_rpm {
-            draw_series(gfx, p3, &series_from_history(&state.history, |s| s.gpu_fan_rpm.map(|r| r as f32)), 0.0, 6500.0, BLUE);
+            gfx.draw_series_points(p3, &visible, 0.0, 6500.0, BLUE, 1.6, |p| p.gpu_fan_rpm.map(|r| r as f32));
+        }
+    }
+
+    // Hover crosshair & exact value/timestamp tooltip across all 3 charts
+    if let Some((hx, hy)) = state.hover_point {
+        if full_charts_bounds.contains(hx, hy) && visible.len() >= 2 {
+            let frac = ((hx - inner_x0) / (inner_x1 - inner_x0).max(1.0)).clamp(0.0, 1.0);
+            let idx = (frac * (visible.len() - 1) as f32).round() as usize;
+            let sample = &visible[idx];
+            gfx.draw_line(hx, r1.top + 22.0, hx, r1.bottom - 10.0, BORDER_STRONG, 1.0);
+            gfx.draw_line(hx, r2.top + 22.0, hx, r2.bottom - 10.0, BORDER_STRONG, 1.0);
+            gfx.draw_line(hx, r3.top + 22.0, hx, r3.bottom - 10.0, BORDER_STRONG, 1.0);
+
+            let tip = format!(
+                "{}  |  CPU {} / {:.0}%  |  GPU {} / {}  |  RAM {:.1}%  |  Fans {} / {}",
+                format_hms(sample.timestamp_ms),
+                state.format_temp(sample.cpu_temp_c),
+                sample.cpu_usage_pct,
+                state.format_temp(sample.gpu_temp_c),
+                fmt_pct_opt(sample.gpu_usage_pct),
+                sample.ram_usage_pct,
+                fmt_rpm(sample.cpu_fan_rpm),
+                fmt_rpm(sample.gpu_fan_rpm),
+            );
+            let bar = RectF::xywh(area.left, area.bottom - 18.0, area.width(), 18.0);
+            gfx.fill_rect(bar, BG_CONTROL);
+            gfx.draw_text(&tip, RectF::xywh(area.left + 8.0, area.bottom - 18.0, area.width() - 16.0, 18.0), FontKind::Tiny, TEXT_PRIMARY, TextAlign::Left);
         }
     }
 }
@@ -596,7 +759,6 @@ fn render_settings(gfx: &mut GfxContext, state: &mut AppState, area: RectF, acce
     let half = (area.width() - gap) / 2.0;
     let y = area.top + 38.0;
 
-    // Left column: App Preferences
     let left_box = RectF::xywh(area.left, y, half, 310.0);
     gfx.fill_round_rect(left_box, 3.0, BG_PANEL);
     gfx.draw_round_rect(left_box, 3.0, BORDER, 1.0);
@@ -606,7 +768,7 @@ fn render_settings(gfx: &mut GfxContext, state: &mut AppState, area: RectF, acce
     draw_toggle_row(gfx, state, left_box, ry, "Launch at startup", state.settings.launch_at_startup, accent, UiAction::ToggleLaunchAtStartup); ry += 32.0;
     draw_toggle_row(gfx, state, left_box, ry, "Minimize to tray on close", state.settings.minimize_to_tray, accent, UiAction::ToggleMinimizeToTray); ry += 32.0;
     draw_toggle_row(gfx, state, left_box, ry, "Start minimized", state.settings.start_minimized, accent, UiAction::ToggleStartMinimized); ry += 32.0;
-    draw_toggle_row(gfx, state, left_box, ry, "Compact mode (420×540)", state.settings.compact_mode, accent, UiAction::ToggleCompact); ry += 36.0;
+    draw_toggle_row(gfx, state, left_box, ry, "Compact mode (380×420)", state.settings.compact_mode, accent, UiAction::ToggleCompact); ry += 36.0;
 
     let unit_txt = if state.settings.temperature_unit == TemperatureUnit::Celsius { "Celsius (°C)" } else { "Fahrenheit (°F)" };
     draw_kv_button(gfx, state, left_box, ry, "Temperature unit", unit_txt, UiAction::ToggleTempUnit, accent); ry += 32.0;
@@ -623,7 +785,6 @@ fn render_settings(gfx: &mut GfxContext, state: &mut AppState, area: RectF, acce
         state.hitboxes.push(HitBox { rect: r, action: UiAction::SetAccentTheme(*theme) });
     }
 
-    // Right column: Verified Hardware / Device Settings
     let right_box = RectF::xywh(area.left + half + gap, y, half, 310.0);
     gfx.fill_round_rect(right_box, 3.0, BG_PANEL);
     gfx.draw_round_rect(right_box, 3.0, BORDER, 1.0);
@@ -663,7 +824,6 @@ fn render_sysinfo(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accen
     let y = area.top + 38.0;
     let info = &state.system_info;
 
-    // Dense key-value hardware table
     let hw_box = RectF::xywh(area.left, y, left_w, 324.0);
     gfx.fill_round_rect(hw_box, 3.0, BG_PANEL);
     gfx.draw_round_rect(hw_box, 3.0, BORDER, 1.0);
@@ -695,7 +855,6 @@ fn render_sysinfo(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accen
         ry += 26.0;
     }
 
-    // Right column: Capability matrix
     let cbox = RectF::xywh(area.left + left_w + gap, y, right_w, 324.0);
     gfx.fill_round_rect(cbox, 3.0, BG_PANEL);
     gfx.draw_round_rect(cbox, 3.0, BORDER, 1.0);
@@ -722,7 +881,6 @@ fn render_sysinfo(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accen
         cy += 26.0;
     }
 
-    // Checkup results strip
     if !state.checkup.is_empty() {
         let chk_y = y + 336.0;
         let chk_h = (area.bottom - chk_y).max(70.0);
@@ -747,6 +905,7 @@ fn render_sysinfo(gfx: &mut GfxContext, state: &mut AppState, area: RectF, accen
 fn draw_hw_dial_panel(
     gfx: &mut GfxContext,
     rect: RectF,
+    hovered: bool,
     label: &str,
     clock_val: Option<&str>,
     unit: &str,
@@ -757,62 +916,43 @@ fn draw_hw_dial_panel(
     accent: Rgb,
 ) {
     gfx.fill_round_rect(rect, 3.0, BG_PANEL);
-    gfx.draw_round_rect(rect, 3.0, BORDER, 1.0);
-    gfx.draw_text(label, RectF::xywh(rect.left + 14.0, rect.top + 10.0, 80.0, 18.0), FontKind::Section, TEXT_SECONDARY, TextAlign::Left);
+    gfx.draw_round_rect(rect, 3.0, if hovered { BORDER_STRONG } else { BORDER }, 1.0);
+    gfx.draw_text(label, RectF::xywh(rect.left + 14.0, rect.top + 10.0, 120.0, 18.0), FontKind::Section, if hovered { TEXT_PRIMARY } else { TEXT_SECONDARY }, TextAlign::Left);
 
     let cx = rect.left + 88.0;
-    let cy = rect.top + 106.0;
-    gfx.draw_arc_gauge(cx, cy, 56.0, dial_frac, BG_CONTROL, accent, 8.0);
+    let cy = rect.top + 104.0;
+    gfx.draw_arc_gauge(cx, cy, 55.0, dial_frac, BG_CONTROL, accent, 8.0);
     gfx.draw_text(clock_val.unwrap_or("N/A"), RectF::xywh(cx - 48.0, cy - 16.0, 96.0, 26.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Center);
     gfx.draw_text(if clock_val.is_some() { unit } else { "" }, RectF::xywh(cx - 40.0, cy + 8.0, 80.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Center);
 
     let rx = rect.left + 174.0;
     let rw = (rect.right - rx - 14.0).max(80.0);
-    gfx.draw_text("TEMPERATURE", RectF::xywh(rx, rect.top + 38.0, rw, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    gfx.draw_text(temp_text, RectF::xywh(rx, rect.top + 52.0, rw, 28.0), FontKind::ValueLg, accent, TextAlign::Left);
+    gfx.draw_text("TEMPERATURE", RectF::xywh(rx, rect.top + 36.0, rw, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    gfx.draw_text(temp_text, RectF::xywh(rx, rect.top + 50.0, rw, 28.0), FontKind::ValueLg, accent, TextAlign::Left);
 
-    let use_txt = usage_pct.map(|u| format!("{u:.0}%")).unwrap_or_else(|| "N/A".into());
-    gfx.draw_text("UTILIZATION", RectF::xywh(rx, rect.top + 92.0, rw, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    gfx.draw_text(&use_txt, RectF::xywh(rx, rect.top + 106.0, rw, 22.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
+    gfx.draw_text("UTILIZATION", RectF::xywh(rx, rect.top + 90.0, rw, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    gfx.draw_text(&fmt_pct_opt(usage_pct), RectF::xywh(rx, rect.top + 104.0, rw, 22.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
 
-    gfx.draw_text("FAN SPEED", RectF::xywh(rx, rect.top + 138.0, rw, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    gfx.draw_text(&fmt_rpm(rpm), RectF::xywh(rx, rect.top + 152.0, rw, 20.0), FontKind::BodySemi, TEXT_PRIMARY, TextAlign::Left);
+    gfx.draw_text("FAN SPEED", RectF::xywh(rx, rect.top + 136.0, rw, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    gfx.draw_text(&fmt_rpm(rpm), RectF::xywh(rx, rect.top + 150.0, rw, 20.0), FontKind::BodySemi, TEXT_PRIMARY, TextAlign::Left);
 }
 
 fn draw_compact_cell(gfx: &mut GfxContext, x: f32, y: f32, w: f32, h: f32, title: &str, value: &str, sub: &str, color: Rgb) {
     let r = RectF::xywh(x, y, w, h);
     gfx.fill_round_rect(r, 3.0, BG_PANEL);
     gfx.draw_round_rect(r, 3.0, BORDER, 1.0);
-    gfx.draw_text(title, RectF::xywh(x + 12.0, y + 7.0, w - 24.0, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
-    gfx.draw_text(value, RectF::xywh(x + 12.0, y + 21.0, w - 24.0, 26.0), FontKind::ValueMd, color, TextAlign::Left);
-    gfx.draw_text(sub, RectF::xywh(x + 12.0, y + 46.0, w - 24.0, 16.0), FontKind::Tiny, TEXT_SECONDARY, TextAlign::Left);
+    gfx.draw_text(title, RectF::xywh(x + 11.0, y + 6.0, w - 22.0, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
+    gfx.draw_text(value, RectF::xywh(x + 11.0, y + 19.0, w - 22.0, 24.0), FontKind::ValueMd, color, TextAlign::Left);
+    gfx.draw_text(sub, RectF::xywh(x + 11.0, y + 42.0, w - 22.0, 15.0), FontKind::Tiny, TEXT_SECONDARY, TextAlign::Left);
 }
 
 fn draw_button(gfx: &mut GfxContext, state: &AppState, rect: RectF, label: &str, active: bool, accent: Rgb) {
     let hovered = is_hovered(state, rect);
-    let fill = if active {
-        accent
-    } else if hovered {
-        BG_CONTROL_HOVER
-    } else {
-        BG_CONTROL
-    };
-    let border = if active {
-        accent
-    } else if hovered {
-        BORDER_STRONG
-    } else {
-        BORDER
-    };
+    let fill = if active { accent } else if hovered { BG_CONTROL_HOVER } else { BG_CONTROL };
+    let border = if active { accent } else if hovered { BORDER_STRONG } else { BORDER };
     gfx.fill_round_rect(rect, 3.0, fill);
     gfx.draw_round_rect(rect, 3.0, border, 1.0);
-    gfx.draw_text(
-        label,
-        rect,
-        if active { FontKind::BodySemi } else { FontKind::Small },
-        TEXT_PRIMARY,
-        TextAlign::Center,
-    );
+    gfx.draw_text(label, rect, if active { FontKind::BodySemi } else { FontKind::Small }, TEXT_PRIMARY, TextAlign::Center);
 }
 
 fn draw_toggle_row(
@@ -850,10 +990,8 @@ fn draw_kv_button(
 fn draw_slider(gfx: &mut GfxContext, rect: RectF, value: u8, min: u8, max: u8, accent: Rgb) {
     let frac = ((value.saturating_sub(min)) as f32 / (max.saturating_sub(min).max(1)) as f32).clamp(0.0, 1.0);
     let cy = (rect.top + rect.bottom) * 0.5;
-    let track = RectF::xywh(rect.left, cy - 2.0, rect.width(), 4.0);
-    gfx.fill_rect(track, BG_CONTROL);
-    let fill = RectF::xywh(rect.left, cy - 2.0, rect.width() * frac, 4.0);
-    gfx.fill_rect(fill, accent);
+    gfx.fill_rect(RectF::xywh(rect.left, cy - 2.0, rect.width(), 4.0), BG_CONTROL);
+    gfx.fill_rect(RectF::xywh(rect.left, cy - 2.0, rect.width() * frac, 4.0), accent);
     let thumb_x = rect.left + rect.width() * frac;
     gfx.fill_rect(RectF::xywh(thumb_x - 4.0, cy - 7.0, 8.0, 14.0), TEXT_PRIMARY);
 }
@@ -871,15 +1009,15 @@ fn draw_badge(gfx: &mut GfxContext, rect: RectF, status: FeatureStatus) {
     gfx.draw_text(status.label(), rect, FontKind::Tiny, fg, TextAlign::Center);
 }
 
-fn draw_chart_panel(gfx: &mut GfxContext, rect: RectF, title: &str, min_y: f32, max_y: f32, labels: &[&str; 3]) {
+fn draw_chart_panel(gfx: &mut GfxContext, rect: RectF, title: &str, labels: &[&str; 3]) {
     gfx.fill_round_rect(rect, 3.0, BG_PANEL);
     gfx.draw_round_rect(rect, 3.0, BORDER, 1.0);
     gfx.draw_text(title, RectF::xywh(rect.left + 12.0, rect.top + 5.0, 220.0, 16.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Left);
     let inner = RectF::new(rect.left + 42.0, rect.top + 24.0, rect.right - 12.0, rect.bottom - 10.0);
-    draw_grid(gfx, inner, min_y, max_y, labels);
+    draw_grid(gfx, inner, labels);
 }
 
-fn draw_grid(gfx: &mut GfxContext, inner: RectF, _min_y: f32, _max_y: f32, labels: &[&str; 3]) {
+fn draw_grid(gfx: &mut GfxContext, inner: RectF, labels: &[&str; 3]) {
     gfx.draw_line(inner.left, inner.top, inner.right, inner.top, BORDER, 1.0);
     let mid_y = (inner.top + inner.bottom) * 0.5;
     gfx.draw_line(inner.left, mid_y, inner.right, mid_y, BORDER, 1.0);
@@ -887,31 +1025,6 @@ fn draw_grid(gfx: &mut GfxContext, inner: RectF, _min_y: f32, _max_y: f32, label
     gfx.draw_text(labels[2], RectF::xywh(inner.left - 40.0, inner.top - 7.0, 36.0, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Right);
     gfx.draw_text(labels[1], RectF::xywh(inner.left - 40.0, mid_y - 7.0, 36.0, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Right);
     gfx.draw_text(labels[0], RectF::xywh(inner.left - 40.0, inner.bottom - 7.0, 36.0, 14.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Right);
-}
-
-fn draw_series(gfx: &mut GfxContext, inner: RectF, values: &[Option<f32>], min_y: f32, max_y: f32, color: Rgb) {
-    if values.len() < 2 {
-        return;
-    }
-    let span_y = (max_y - min_y).max(1.0);
-    let step_x = inner.width() / (values.len() - 1).max(1) as f32;
-    let mut pts = Vec::with_capacity(values.len());
-    for (i, val) in values.iter().enumerate() {
-        if let Some(v) = val {
-            let x = inner.left + i as f32 * step_x;
-            let frac = ((*v - min_y) / span_y).clamp(0.0, 1.0);
-            let y = inner.bottom - frac * inner.height();
-            pts.push((x, y));
-        }
-    }
-    gfx.draw_polyline(&pts, color, 1.6);
-}
-
-fn series_from_history<F>(history: &[rustsense_core::TelemetrySnapshot], f: F) -> Vec<Option<f32>>
-where
-    F: Fn(&rustsense_core::TelemetrySnapshot) -> Option<f32>,
-{
-    history.iter().map(f).collect()
 }
 
 fn is_hovered(state: &AppState, rect: RectF) -> bool {
@@ -922,10 +1035,8 @@ fn fmt_rpm(v: Option<u32>) -> String {
     v.map(|r| format!("{r} RPM")).unwrap_or_else(|| "N/A".into())
 }
 
-fn fmt_pct_clk(usage: Option<f32>, clk: Option<f32>) -> String {
-    let u = usage.map(|x| format!("{x:.0}%")).unwrap_or_else(|| "N/A".into());
-    let c = clk.map(|x| format!("{x:.0} MHz")).unwrap_or_else(|| "N/A".into());
-    format!("{u} • {c}")
+fn fmt_pct_opt(v: Option<f32>) -> String {
+    v.map(|u| format!("{u:.0}%")).unwrap_or_else(|| "N/A".into())
 }
 
 fn temp_rgb(temp: Option<f32>, default_accent: Rgb) -> Rgb {
@@ -937,3 +1048,10 @@ fn temp_rgb(temp: Option<f32>, default_accent: Rgb) -> Rgb {
     }
 }
 
+fn format_hms(epoch_ms: u64) -> String {
+    let secs = (epoch_ms / 1000) % 86_400;
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{h:02}:{m:02}:{s:02} UTC")
+}

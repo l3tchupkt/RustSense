@@ -10,10 +10,10 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use rustsense_core::{
-    AccentTheme, AppSettings, ProfilePayload, TemperatureUnit,
+    AccentTheme, AppSettings, FanMode, PerformanceMode, ProfilePayload, SamplingMode,
+    TemperatureUnit,
 };
 use rustsense_fan::default_curves;
-use rustsense_telemetry::TelemetryHistory;
 use tracing_subscriber::EnvFilter;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -25,10 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
     GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, HTCLIENT, IDC_ARROW, MINMAXINFO, MSG, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MINMAXINFO, MSG, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_RBUTTONUP, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::gfx::GfxContext;
@@ -40,8 +40,8 @@ use crate::platform::{
     WM_APP_TRAYICON,
 };
 use crate::state::{
-    AppState, DragTarget, Tab, UiAction, COMPACT_HEIGHT, COMPACT_WIDTH, DEFAULT_HEIGHT,
-    DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH,
+    AppState, CurveEditState, DragTarget, Tab, UiAction, COMPACT_HEIGHT, COMPACT_WIDTH,
+    DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, SIDEBAR_WIDTH,
 };
 
 struct WindowRuntime {
@@ -132,7 +132,6 @@ fn main() {
 
         enable_dark_titlebar(hwnd);
         let scale = window_dpi_scale(hwnd);
-        // Resize properly for initial monitor DPI
         let mut wr_dpi = RECT {
             left: 0,
             top: 0,
@@ -151,7 +150,7 @@ fn main() {
         );
 
         worker.bind_hwnd(hwnd.0 as isize);
-        add_tray_icon(hwnd, "RustSense — Hardware Monitor");
+        add_tray_icon(hwnd, "RustSense — Hardware Control");
 
         RUNTIME.with(|slot| {
             *slot.borrow_mut() = Some(WindowRuntime {
@@ -176,12 +175,30 @@ fn main() {
         remove_tray_icon(hwnd);
     }
 
-    // Explicitly shut down worker cleanly
     RUNTIME.with(|slot| {
         if let Some(mut rt) = slot.borrow_mut().take() {
             rt.worker.shutdown();
         }
     });
+}
+
+fn invalidate_content_only(hwnd: HWND, scale: f32, compact: bool) {
+    // SAFETY: Valid live window handle; skips redrawing static sidebar on telemetry ticks.
+    unsafe {
+        if compact {
+            let _ = InvalidateRect(hwnd, None, false);
+            return;
+        }
+        let mut cr = RECT::default();
+        let _ = GetClientRect(hwnd, &mut cr);
+        let dirty = RECT {
+            left: (SIDEBAR_WIDTH * scale) as i32,
+            top: 0,
+            right: cr.right,
+            bottom: cr.bottom,
+        };
+        let _ = InvalidateRect(hwnd, Some(&dirty), false);
+    }
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -192,7 +209,6 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let Some(rt) = opt.as_mut() else {
                     return;
                 };
-                // SAFETY: Valid live hwnd, paired BeginPaint/EndPaint.
                 unsafe {
                     let mut ps = PAINTSTRUCT::default();
                     let _ = BeginPaint(hwnd, &mut ps);
@@ -222,7 +238,6 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             RUNTIME.with(|slot| {
                 if let Some(rt) = slot.borrow_mut().as_mut() {
                     rt.gfx.resize(w_px, h_px);
-                    // Pause telemetry polling while minimized (SIZE_MINIMIZED == 1)
                     rt.worker.set_paused(wparam.0 == 1);
                 }
             });
@@ -231,7 +246,6 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_DPICHANGED => {
             let new_dpi = (wparam.0 & 0xFFFF) as f32;
             let scale = (new_dpi / 96.0).max(0.5);
-            // SAFETY: lparam points to a valid RECT provided by Windows.
             let suggested = unsafe { *(lparam.0 as *const RECT) };
             RUNTIME.with(|slot| {
                 if let Some(rt) = slot.borrow_mut().as_mut() {
@@ -254,17 +268,12 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LRESULT(0)
         }
         WM_GETMINMAXINFO => {
-            // SAFETY: lparam points to MINMAXINFO provided by Windows.
             unsafe {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 let (min_w, min_h, scale) = RUNTIME.with(|slot| {
                     let b = slot.borrow();
                     if let Some(rt) = b.as_ref() {
-                        let compact = rt
-                            .state
-                            .lock()
-                            .map(|s| s.settings.compact_mode)
-                            .unwrap_or(false);
+                        let compact = rt.state.lock().map(|s| s.settings.compact_mode).unwrap_or(false);
                         if compact {
                             (COMPACT_WIDTH, COMPACT_HEIGHT, rt.dpi_scale)
                         } else {
@@ -280,10 +289,25 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LRESULT(0)
         }
         WM_APP_STATE_UPDATED => {
-            // SAFETY: Trigger redraw only when new state/telemetry arrives (zero busy loop).
-            unsafe {
-                let _ = InvalidateRect(hwnd, None, false);
-            }
+            // Partial invalidation: skip redraw when hidden or on static Settings page
+            RUNTIME.with(|slot| {
+                if let Some(rt) = slot.borrow().as_ref() {
+                    let (should_draw, compact) = rt
+                        .state
+                        .lock()
+                        .map(|s| {
+                            let dynamic_tab = matches!(
+                                s.active_tab,
+                                Tab::Home | Tab::FanControl | Tab::Monitoring | Tab::Scenario
+                            ) || s.settings.compact_mode;
+                            (dynamic_tab || !s.service_connected, s.settings.compact_mode)
+                        })
+                        .unwrap_or((true, false));
+                    if should_draw {
+                        invalidate_content_only(hwnd, rt.dpi_scale, compact);
+                    }
+                }
+            });
             LRESULT(0)
         }
         WM_APP_TRAYICON => {
@@ -364,12 +388,14 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         } else {
                             let prev_hover = st.hover_point;
                             st.hover_point = Some((x, y));
-                            // Only repaint if hover entered/left a hitbox (keeps CPU at 0%!)
+                            let in_chart = st
+                                .monitoring_chart_bounds
+                                .is_some_and(|b| b.contains(x, y));
                             let hit_before = prev_hover.is_some_and(|(px, py)| {
                                 st.hitboxes.iter().any(|h| h.rect.contains(px, py))
                             });
                             let hit_now = st.hitboxes.iter().any(|h| h.rect.contains(x, y));
-                            if hit_before != hit_now {
+                            if in_chart || hit_before != hit_now {
                                 need_repaint = true;
                             }
                         }
@@ -390,17 +416,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Some(rt) = slot.borrow_mut().as_mut() {
                     let x = x_px / rt.dpi_scale;
                     let y = y_px / rt.dpi_scale;
-                    let hit = rt
-                        .state
-                        .lock()
-                        .ok()
-                        .and_then(|st| {
-                            st.hitboxes
-                                .iter()
-                                .rev()
-                                .find(|h| h.rect.contains(x, y))
-                                .cloned()
-                        });
+                    let hit = rt.state.lock().ok().and_then(|st| {
+                        st.hitboxes.iter().rev().find(|h| h.rect.contains(x, y)).cloned()
+                    });
                     if let Some(hb) = hit {
                         match hb.action {
                             UiAction::DragCpuSlider => {
@@ -418,32 +436,15 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 start_drag = true;
                             }
                             UiAction::DragCurvePoint(idx) => {
-                                // Estimate curve plot bounds matching `views::render_fans`
-                                let mut cr = RECT::default();
-                                unsafe {
-                                    let _ = GetClientRect(hwnd, &mut cr);
-                                }
-                                let log_w = (cr.right - cr.left) as f32 / rt.dpi_scale;
-                                let log_h = (cr.bottom - cr.top) as f32 / rt.dpi_scale;
-                                let y_off = rt
-                                    .state
-                                    .lock()
-                                    .ok()
-                                    .map(|s| if s.fan_state.emergency_override_active { 36.0 } else { 0.0 })
-                                    .unwrap_or(0.0);
-                                let plot_top = 14.0 + 38.0 + y_off + 140.0 + 40.0;
-                                let plot_bottom = log_h - 24.0 - 12.0 - 46.0;
-                                let plot = crate::state::RectF::new(
-                                    176.0 + 18.0 + 44.0,
-                                    plot_top,
-                                    log_w - 18.0 - 20.0,
-                                    plot_bottom.max(plot_top + 60.0),
-                                );
                                 if let Ok(mut st) = rt.state.lock() {
-                                    let target = DragTarget::CurvePoint { index: idx, plot_rect: plot };
-                                    st.active_drag = Some(target);
+                                    if let Some(plot) = st.fan_curve_plot_bounds {
+                                        st.active_drag = Some(DragTarget::CurvePoint {
+                                            index: idx,
+                                            plot_rect: plot,
+                                        });
+                                        start_drag = true;
+                                    }
                                 }
-                                start_drag = true;
                             }
                             other => handle_action(hwnd, rt, other),
                         }
@@ -498,9 +499,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         None
                     };
                     if let Some(t) = next_tab {
-                        if let Ok(mut st) = rt.state.lock() {
-                            st.active_tab = t;
-                        }
+                        switch_tab(rt, t);
                         unsafe {
                             let _ = InvalidateRect(hwnd, None, false);
                         }
@@ -518,10 +517,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if rt.quitting {
                     return false;
                 }
-                rt.state
-                    .lock()
-                    .map(|s| s.settings.minimize_to_tray)
-                    .unwrap_or(false)
+                rt.state.lock().map(|s| s.settings.minimize_to_tray).unwrap_or(false)
             });
             if hide_to_tray {
                 RUNTIME.with(|slot| {
@@ -545,11 +541,20 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             }
             LRESULT(0)
         }
-        _ => unsafe {
-            let _ = HTCLIENT;
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+fn switch_tab(rt: &WindowRuntime, tab: Tab) {
+    if let Ok(mut st) = rt.state.lock() {
+        st.active_tab = tab;
+    }
+    let mode = match tab {
+        Tab::Monitoring | Tab::FanControl => SamplingMode::Normal,
+        Tab::Settings | Tab::SystemInfo => SamplingMode::Background,
+        _ => SamplingMode::Normal,
+    };
+    rt.worker.send(ServiceCommand::SetSamplingMode(mode));
 }
 
 fn mouse_xy(lparam: LPARAM) -> (f32, f32) {
@@ -575,15 +580,58 @@ fn apply_drag(st: &mut AppState, drag: &DragTarget, x: f32, y: f32) {
                 pt.temp_c = (30.0 + fx * 70.0).round();
                 pt.speed_pct = (fy * 100.0).round().clamp(30.0, 100.0) as u8;
             }
+            st.enforce_curve_monotonic(*index);
         }
     }
 }
 
 fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
     match action {
-        UiAction::SelectTab(tab) => {
+        UiAction::SelectTab(tab) => switch_tab(rt, tab),
+        UiAction::FocusMonitoring { focus } => {
             if let Ok(mut st) = rt.state.lock() {
-                st.active_tab = tab;
+                match focus {
+                    "cpu" => {
+                        st.metrics.cpu_temp = true;
+                        st.metrics.cpu_usage = true;
+                        st.metrics.cpu_clock = true;
+                        st.metrics.gpu_clock = false;
+                    }
+                    "gpu" => {
+                        st.metrics.gpu_temp = true;
+                        st.metrics.gpu_usage = true;
+                        st.metrics.gpu_clock = true;
+                        st.metrics.cpu_clock = false;
+                    }
+                    "thermal" => {
+                        st.metrics.cpu_temp = true;
+                        st.metrics.gpu_temp = true;
+                        st.metrics.sys_temp = true;
+                        st.metrics.cpu_clock = false;
+                        st.metrics.gpu_clock = false;
+                    }
+                    "ram" => {
+                        st.metrics.ram_usage = true;
+                    }
+                    _ => {}
+                }
+            }
+            switch_tab(rt, Tab::Monitoring);
+        }
+        UiAction::ToggleHomeThermal => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.home_thermal_expanded = !st.home_thermal_expanded;
+            }
+        }
+        UiAction::ToggleHomeSecondary(id) => {
+            if let Ok(mut st) = rt.state.lock() {
+                match id {
+                    "ram" => st.home_secondary.ram = !st.home_secondary.ram,
+                    "sys" => st.home_secondary.sys_temp = !st.home_secondary.sys_temp,
+                    "pwr" => st.home_secondary.gpu_power = !st.home_secondary.gpu_power,
+                    "batt" => st.home_secondary.battery = !st.home_secondary.battery,
+                    _ => {}
+                }
             }
         }
         UiAction::ToggleCompact => {
@@ -626,7 +674,7 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                 let p = ProfilePayload {
                     name,
                     description: "User custom profile".into(),
-                    performance_mode: rustsense_core::PerformanceMode::Balanced,
+                    performance_mode: PerformanceMode::Balanced,
                     fan_mode: st.fan_state.mode,
                     cpu_fan_pct: st.cpu_slider_pct,
                     gpu_fan_pct: st.gpu_slider_pct,
@@ -636,6 +684,50 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                     backlight_30s: st.toggles.backlight_30s.unwrap_or(false),
                 };
                 rt.worker.send(ServiceCommand::UpsertProfile(p));
+            }
+        }
+        UiAction::DuplicateProfile(name) => {
+            if let Ok(mut st) = rt.state.lock() {
+                if let Some(src) = st.profiles.iter().find(|p| p.name == name).cloned() {
+                    let new_name = format!("{} Copy {}", src.name, st.next_custom_idx);
+                    st.next_custom_idx += 1;
+                    let mut clone = src;
+                    clone.name = new_name;
+                    rt.worker.send(ServiceCommand::UpsertProfile(clone));
+                }
+            }
+        }
+        UiAction::RenameProfile(old_name) => {
+            if let Ok(mut st) = rt.state.lock() {
+                let new_name = format!("Profile {}", st.next_custom_idx);
+                st.next_custom_idx += 1;
+                rt.worker.send(ServiceCommand::RenameProfile { old_name, new_name });
+            }
+        }
+        UiAction::CycleProfilePerf(name) => {
+            if let Ok(st) = rt.state.lock() {
+                if let Some(mut p) = st.profiles.iter().find(|p| p.name == name).cloned() {
+                    p.performance_mode = match p.performance_mode {
+                        PerformanceMode::Quiet => PerformanceMode::Eco,
+                        PerformanceMode::Eco => PerformanceMode::Balanced,
+                        PerformanceMode::Balanced => PerformanceMode::Performance,
+                        PerformanceMode::Performance => PerformanceMode::Turbo,
+                        PerformanceMode::Turbo => PerformanceMode::Quiet,
+                    };
+                    rt.worker.send(ServiceCommand::UpsertProfile(p));
+                }
+            }
+        }
+        UiAction::CycleProfileFan(name) => {
+            if let Ok(st) = rt.state.lock() {
+                if let Some(mut p) = st.profiles.iter().find(|p| p.name == name).cloned() {
+                    p.fan_mode = match p.fan_mode {
+                        FanMode::Auto => FanMode::Max,
+                        FanMode::Max => FanMode::Custom,
+                        FanMode::Custom => FanMode::Auto,
+                    };
+                    rt.worker.send(ServiceCommand::UpsertProfile(p));
+                }
             }
         }
         UiAction::DeleteProfile(name) => rt.worker.send(ServiceCommand::DeleteProfile(name)),
@@ -667,8 +759,28 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                 if let Ok(mut st) = rt.state.lock() {
                     st.curve_preset_idx = idx;
                     st.active_curve = c.clone();
-                    st.status_message = format!("Loaded curve preset: {}", c.name);
+                    st.curve_edit_state = CurveEditState::Pending;
+                    st.status_message = format!("Loaded preset \"{}\" (pending apply)", c.name);
                 }
+            }
+        }
+        UiAction::AddCurvePoint => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.add_curve_point();
+                st.status_message = "Added control point (pending apply)".into();
+            }
+        }
+        UiAction::RemoveCurvePoint => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.remove_curve_point();
+                st.status_message = "Removed control point (pending apply)".into();
+            }
+        }
+        UiAction::ResetCurve => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.active_curve = st.saved_curve.clone();
+                st.curve_edit_state = CurveEditState::Saved;
+                st.status_message = "Curve reset to last saved".into();
             }
         }
         UiAction::ApplyActiveCurve => {
@@ -677,6 +789,33 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
             }
         }
         UiAction::ClearFanCurve => rt.worker.send(ServiceCommand::ClearFanCurve),
+        UiAction::SelectTimeWindow(w) => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.time_window = w;
+                st.zoom_divisor = 1;
+            }
+        }
+        UiAction::ZoomIn => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.zoom_divisor = (st.zoom_divisor * 2).min(8);
+            }
+        }
+        UiAction::ZoomOut => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.zoom_divisor = (st.zoom_divisor / 2).max(1);
+            }
+        }
+        UiAction::TogglePauseHistory => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.history_paused = !st.history_paused;
+                st.status_message = if st.history_paused {
+                    "History recording paused".into()
+                } else {
+                    "History recording resumed".into()
+                };
+            }
+        }
+        UiAction::ClearHistory => rt.worker.send(ServiceCommand::ClearHistory),
         UiAction::ToggleMetric(id) => {
             if let Ok(mut st) = rt.state.lock() {
                 match id {
@@ -696,12 +835,8 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
         }
         UiAction::ExportCsv => {
             if let Ok(mut st) = rt.state.lock() {
-                let mut h = TelemetryHistory::new(300);
-                for s in &st.history {
-                    h.push(s.clone());
-                }
                 let path = std::env::temp_dir().join("rustsense_telemetry.csv");
-                match std::fs::write(&path, h.export_csv()) {
+                match std::fs::write(&path, st.export_history_csv()) {
                     Ok(()) => st.status_message = format!("Exported {}", path.display()),
                     Err(e) => st.error_message = Some(format!("CSV export failed: {e}")),
                 }

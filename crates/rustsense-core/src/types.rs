@@ -445,6 +445,87 @@ impl AppSettings {
     }
 }
 
+/// Explicit reliability state for an individual sensor reading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SensorValidity {
+    Available,
+    Stale,
+    #[default]
+    Unavailable,
+    Unsupported,
+    Error,
+}
+
+impl SensorValidity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Available => "Live",
+            Self::Stale => "Stale",
+            Self::Unavailable => "N/A",
+            Self::Unsupported => "Unsupported",
+            Self::Error => "Error",
+        }
+    }
+}
+
+/// Compact fixed-size telemetry point (~60 bytes) for up to 1 hour (3,600 samples)
+/// of bounded history with minimal RAM (~216 KB max).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+pub struct TelemetryPoint {
+    pub timestamp_ms: u64,
+    pub cpu_temp_c: Option<f32>,
+    pub gpu_temp_c: Option<f32>,
+    pub sys_temp_c: Option<f32>,
+    pub cpu_usage_pct: f32,
+    pub gpu_usage_pct: Option<f32>,
+    pub ram_usage_pct: f32,
+    pub cpu_fan_rpm: Option<u32>,
+    pub gpu_fan_rpm: Option<u32>,
+    pub cpu_clock_mhz: Option<f32>,
+    pub gpu_clock_mhz: Option<f32>,
+    pub gpu_power_w: Option<f32>,
+}
+
+impl TelemetryPoint {
+    pub fn from_snapshot(s: &TelemetrySnapshot) -> Self {
+        Self {
+            timestamp_ms: s.timestamp_ms,
+            cpu_temp_c: s.cpu_temp_c,
+            gpu_temp_c: s.gpu.as_ref().and_then(|g| g.temperature_c),
+            sys_temp_c: s.sys_temp_c,
+            cpu_usage_pct: s.cpu_usage_pct,
+            gpu_usage_pct: s.gpu.as_ref().and_then(|g| g.usage_pct),
+            ram_usage_pct: s.ram_usage_pct,
+            cpu_fan_rpm: s.cpu_fan_rpm,
+            gpu_fan_rpm: s.gpu_fan_rpm,
+            cpu_clock_mhz: s.cpu_freq_mhz,
+            gpu_clock_mhz: s.gpu.as_ref().and_then(|g| g.clock_mhz.map(|c| c as f32)),
+            gpu_power_w: s.gpu.as_ref().and_then(|g| g.power_watts),
+        }
+    }
+}
+
+/// Service telemetry sampling policy mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SamplingMode {
+    #[default]
+    Normal,
+    ActiveControl,
+    Background,
+    Minimized,
+}
+
+impl SamplingMode {
+    pub fn interval_ms(self, configured_ms: u64) -> u64 {
+        match self {
+            Self::Normal => configured_ms.clamp(500, 10_000),
+            Self::ActiveControl => 500,
+            Self::Background => 5000,
+            Self::Minimized => 5000,
+        }
+    }
+}
+
 /// Returns current UNIX epoch time in milliseconds without external crates.
 pub fn now_epoch_ms() -> u64 {
     std::time::SystemTime::now()

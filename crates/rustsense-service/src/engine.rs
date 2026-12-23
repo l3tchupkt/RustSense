@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use rustsense_core::{
     CapabilityReport, CheckupEntry, FanControlState, FanMode, IpcRequest, IpcResponse,
-    ProfilePayload, SystemInfo, TelemetrySnapshot,
+    ProfilePayload, RingBuffer, SamplingMode, SystemInfo, TelemetryPoint, TelemetrySnapshot,
 };
 use rustsense_fan::{FanController, FanSafetyConfig};
 use rustsense_hardware::{create_live_backend, HardwareBackend, MockBackend};
@@ -20,9 +20,12 @@ pub struct ServiceState {
     pub backend: Box<dyn HardwareBackend>,
     pub fan: FanController,
     pub history: TelemetryHistory,
+    pub compact_history: RingBuffer<TelemetryPoint>,
+    pub latest_snapshot: Option<TelemetrySnapshot>,
     pub profiles: ProfileStore,
     pub system_info: SystemInfo,
     pub policy: SamplingPolicy,
+    pub sampling_mode: SamplingMode,
     pub battery_meta: (Option<u32>, Option<u32>, Option<u32>),
     pub started_at: Instant,
     pub is_mock: bool,
@@ -46,10 +49,13 @@ impl ServiceState {
         Self {
             backend,
             fan,
-            history: TelemetryHistory::new(300),
+            history: TelemetryHistory::new(60),
+            compact_history: RingBuffer::new(3600),
+            latest_snapshot: None,
             profiles,
             system_info,
             policy: SamplingPolicy::default(),
+            sampling_mode: SamplingMode::Normal,
             battery_meta: (None, None, None),
             started_at: Instant::now(),
             is_mock: false,
@@ -61,10 +67,13 @@ impl ServiceState {
         Self {
             backend,
             fan: FanController::new(FanSafetyConfig::default()),
-            history: TelemetryHistory::new(300),
+            history: TelemetryHistory::new(60),
+            compact_history: RingBuffer::new(3600),
+            latest_snapshot: None,
             profiles: ProfileStore::default(),
             system_info: mock_system_info(),
             policy: SamplingPolicy::default(),
+            sampling_mode: SamplingMode::Normal,
             battery_meta: (Some(71425), Some(75000), Some(26)),
             started_at: Instant::now(),
             is_mock: true,
@@ -94,7 +103,9 @@ impl ServiceState {
                 tracing::warn!("Failed to apply safety fan update: {e}");
             }
         }
+        self.compact_history.push(TelemetryPoint::from_snapshot(&snap));
         self.history.push(snap.clone());
+        self.latest_snapshot = Some(snap.clone());
         Some(snap)
     }
 
@@ -152,7 +163,18 @@ impl ServiceState {
                 },
             },
             IpcRequest::GetHistory { max_samples } => {
-                IpcResponse::History(self.history.recent(max_samples.min(300)))
+                IpcResponse::History(self.history.recent(max_samples.min(60)))
+            }
+            IpcRequest::GetCompactHistory { max_samples } => {
+                let cap = max_samples.min(3600);
+                let skip = self.compact_history.len().saturating_sub(cap);
+                let pts: Vec<TelemetryPoint> = self.compact_history.iter().skip(skip).copied().collect();
+                IpcResponse::CompactHistory(pts)
+            }
+            IpcRequest::ClearHistory => {
+                self.history.clear();
+                self.compact_history.clear();
+                IpcResponse::Ok
             }
             IpcRequest::GetSystemInfo => IpcResponse::SystemInfo(self.system_info.clone()),
             IpcRequest::GetFanState => {
@@ -367,6 +389,20 @@ impl ServiceState {
                 let (active, profiles) = self.profile_payloads();
                 IpcResponse::ProfileList { active, profiles }
             }
+            IpcRequest::RenameProfile { old_name, new_name } => {
+                match self.profiles.rename(&old_name, &new_name) {
+                    Ok(()) => {
+                        if !self.is_mock {
+                            let _ = self.profiles.save(&ProfileStore::default_path());
+                        }
+                        let (active, profiles) = self.profile_payloads();
+                        IpcResponse::ProfileList { active, profiles }
+                    }
+                    Err(e) => IpcResponse::Error {
+                        message: e.to_string(),
+                    },
+                }
+            }
             IpcRequest::DeleteProfile { name } => match self.profiles.delete(&name) {
                 Ok(()) => {
                     if !self.is_mock {
@@ -396,8 +432,16 @@ impl ServiceState {
             }
             IpcRequest::SetSamplingIntervalMs { interval_ms } => {
                 let clamped = interval_ms.clamp(250, 10_000);
-                sampling_ms.store(clamped, Ordering::Relaxed);
                 self.policy.active_interval_ms = clamped;
+                sampling_ms.store(self.sampling_mode.interval_ms(clamped), Ordering::Relaxed);
+                IpcResponse::Ok
+            }
+            IpcRequest::SetSamplingMode(mode) => {
+                self.sampling_mode = mode;
+                sampling_ms.store(
+                    mode.interval_ms(self.policy.active_interval_ms),
+                    Ordering::Relaxed,
+                );
                 IpcResponse::Ok
             }
             IpcRequest::Shutdown => {

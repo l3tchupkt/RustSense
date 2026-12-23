@@ -100,6 +100,7 @@ pub struct GfxContext {
     f_value_lg: IDWriteTextFormat,
     f_value_md: IDWriteTextFormat,
     utf16_scratch: Vec<u16>,
+    pts_scratch: Vec<(f32, f32)>,
 }
 
 impl GfxContext {
@@ -149,6 +150,7 @@ impl GfxContext {
                 f_value_lg,
                 f_value_md,
                 utf16_scratch: Vec::with_capacity(256),
+                pts_scratch: Vec::with_capacity(512),
             })
         }
     }
@@ -303,6 +305,71 @@ impl GfxContext {
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
             rt.DrawLine(D2D_POINT_2F { x: x1, y: y1 }, D2D_POINT_2F { x: x2, y: y2 }, b, width, None);
+        }
+    }
+
+    /// Draws a series directly into a reused scratch buffer (zero per-frame heap alloc).
+    pub fn draw_series_points<F>(
+        &mut self,
+        inner: RectF,
+        points: &[rustsense_core::TelemetryPoint],
+        min_y: f32,
+        max_y: f32,
+        color: Rgb,
+        width: f32,
+        extract: F,
+    ) where
+        F: Fn(&rustsense_core::TelemetryPoint) -> Option<f32>,
+    {
+        if points.len() < 2 {
+            return;
+        }
+        let span_y = (max_y - min_y).max(1.0);
+        // Decimate to ~pixel width so 3600-point 1h graphs stay sub-millisecond in CPU D2D
+        let max_px = (inner.width().max(32.0) as usize).min(600);
+        let stride = (points.len() / max_px).max(1);
+        let count = (points.len() + stride - 1) / stride;
+        let step_x = inner.width() / count.saturating_sub(1).max(1) as f32;
+
+        self.pts_scratch.clear();
+        let mut out_i = 0usize;
+        let mut i = 0usize;
+        while i < points.len() {
+            if let Some(v) = extract(&points[i]) {
+                let x = inner.left + out_i as f32 * step_x;
+                let frac = ((v - min_y) / span_y).clamp(0.0, 1.0);
+                let y = inner.bottom - frac * inner.height();
+                self.pts_scratch.push((x, y));
+            }
+            out_i += 1;
+            i += stride;
+        }
+        if self.pts_scratch.len() < 2 {
+            return;
+        }
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
+        // SAFETY: Valid factory, sink closed cleanly before DrawGeometry.
+        unsafe {
+            let Ok(geo) = self.d2d.CreatePathGeometry() else {
+                return;
+            };
+            let Ok(sink) = geo.Open() else {
+                return;
+            };
+            sink.BeginFigure(
+                D2D_POINT_2F { x: self.pts_scratch[0].0, y: self.pts_scratch[0].1 },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            for &(x, y) in &self.pts_scratch[1..] {
+                sink.AddLine(D2D_POINT_2F { x, y });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            if sink.Close().is_ok() {
+                b.SetColor(&color.to_d2d(1.0));
+                rt.DrawGeometry(&geo, b, width, None);
+            }
         }
     }
 
