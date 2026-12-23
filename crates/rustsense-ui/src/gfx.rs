@@ -490,6 +490,7 @@ impl GfxContext {
     }
 
     /// Draws a Nitro-style circular/open-arc segmented thermal or clock gauge.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_segmented_gauge(
         &self,
         cx: f32,
@@ -544,6 +545,7 @@ impl GfxContext {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_arc(
         &self,
         cx: f32,
@@ -596,6 +598,7 @@ impl GfxContext {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_series_points<F>(
         &mut self,
         inner: RectF,

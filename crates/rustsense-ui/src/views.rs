@@ -122,9 +122,7 @@ fn render_top_nav(gfx: &mut GfxContext, state: &mut AppState, width: f32, acc: R
             } else {
                 FontKind::Body
             },
-            if active {
-                TEXT_PRIMARY
-            } else if hovered {
+            if active || hovered {
                 TEXT_PRIMARY
             } else {
                 TEXT_SECONDARY
@@ -3043,11 +3041,11 @@ fn render_monitoring(gfx: &mut GfxContext, state: &mut AppState, body: RectF, ac
             if let Some(pt) = hist.get(idx) {
                 gfx.draw_line(hx, bounds.top, hx, bounds.bottom, TEXT_SECONDARY, 1.0);
                 let tip = format!(
-                    "CPU {}  {}%  •  GPU {}  {}",
+                    "CPU {}  {:.0}%  •  GPU {}  {}",
                     pt.cpu_temp_c
                         .map(|t| format!("{t:.0}°"))
                         .unwrap_or_else(|| "--".into()),
-                    format!("{:.0}", pt.cpu_usage_pct),
+                    pt.cpu_usage_pct,
                     pt.gpu_temp_c
                         .map(|t| format!("{t:.0}°"))
                         .unwrap_or_else(|| "--".into()),
@@ -3477,14 +3475,8 @@ fn draw_button(
     gfx.draw_text(
         label,
         rect,
-        if active {
-            FontKind::Small
-        } else {
-            FontKind::Small
-        },
-        if active {
-            TEXT_PRIMARY
-        } else if hov {
+        FontKind::Small,
+        if active || hov {
             TEXT_PRIMARY
         } else {
             TEXT_SECONDARY
@@ -3510,6 +3502,7 @@ fn draw_kv_mini(gfx: &mut GfxContext, x: f32, y: f32, w: f32, k: &str, v: &str, 
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_progress_bar(
     gfx: &mut GfxContext,
     x: f32,

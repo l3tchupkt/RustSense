@@ -70,9 +70,11 @@ pub fn load_app_icon(size_px: i32) -> Option<windows::Win32::UI::WindowsAndMessa
     // SAFETY: Loading icon resource ID 1 embedded by build.rs/rustsense.rc from our own module.
     unsafe {
         let hinst = GetModuleHandleW(None).ok()?;
+        #[allow(clippy::manual_dangling_ptr)]
+        let icon_id = PCWSTR(1usize as *const u16);
         let handle = LoadImageW(
             hinst,
-            PCWSTR(1usize as *const u16),
+            icon_id,
             IMAGE_ICON,
             size_px,
             size_px,
