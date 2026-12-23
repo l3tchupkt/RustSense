@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
     GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
     SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL,
-    IDC_ARROW, MINMAXINFO, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER,
+    IDC_ARROW, MINMAXINFO, MSG, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOW,
     WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
     WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
@@ -74,8 +74,7 @@ fn main() {
     if mock_requested && !cfg!(debug_assertions) {
         tracing::warn!("Ignoring --mock flag in production release build");
     }
-    let start_minimized =
-        settings.start_minimized || std::env::args().any(|a| a == "--minimized");
+    let start_minimized = settings.start_minimized || std::env::args().any(|a| a == "--minimized");
 
     enable_per_monitor_dpi();
 
@@ -150,10 +149,20 @@ fn main() {
         };
 
         if let Some(icon) = big_icon {
-            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_BIG as usize),
+                LPARAM(icon.0 as isize),
+            );
         }
         if let Some(icon) = small_icon {
-            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                WPARAM(ICON_SMALL as usize),
+                LPARAM(icon.0 as isize),
+            );
         }
         enable_dark_titlebar(hwnd);
         let scale = window_dpi_scale(hwnd);
@@ -301,7 +310,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 let (min_w, min_h, scale) = RUNTIME.with(|slot| {
                     let b = slot.borrow();
                     if let Some(rt) = b.as_ref() {
-                        let compact = rt.state.lock().map(|s| s.settings.compact_mode).unwrap_or(false);
+                        let compact = rt
+                            .state
+                            .lock()
+                            .map(|s| s.settings.compact_mode)
+                            .unwrap_or(false);
                         if compact {
                             (COMPACT_WIDTH, COMPACT_HEIGHT, rt.dpi_scale)
                         } else {
@@ -398,14 +411,16 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     TRAY_CMD_PROFILE_GAMING => {
                         RUNTIME.with(|slot| {
                             if let Some(rt) = slot.borrow().as_ref() {
-                                rt.worker.send(ServiceCommand::ApplyProfile("Gaming".into()));
+                                rt.worker
+                                    .send(ServiceCommand::ApplyProfile("Gaming".into()));
                             }
                         });
                     }
                     TRAY_CMD_PROFILE_QUIET => {
                         RUNTIME.with(|slot| {
                             if let Some(rt) = slot.borrow().as_ref() {
-                                rt.worker.send(ServiceCommand::ApplyProfile("Quiet Occasion".into()));
+                                rt.worker
+                                    .send(ServiceCommand::ApplyProfile("Quiet Occasion".into()));
                             }
                         });
                     }
@@ -438,9 +453,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         } else {
                             let prev_hover = st.hover_point;
                             st.hover_point = Some((x, y));
-                            let in_chart = st
-                                .monitoring_chart_bounds
-                                .is_some_and(|b| b.contains(x, y));
+                            let in_chart =
+                                st.monitoring_chart_bounds.is_some_and(|b| b.contains(x, y));
                             let hit_before = prev_hover.is_some_and(|(px, py)| {
                                 st.hitboxes.iter().any(|h| h.rect.contains(px, py))
                             });
@@ -467,7 +481,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     let x = x_px / rt.dpi_scale;
                     let y = y_px / rt.dpi_scale;
                     let hit = rt.state.lock().ok().and_then(|st| {
-                        st.hitboxes.iter().rev().find(|h| h.rect.contains(x, y)).cloned()
+                        st.hitboxes
+                            .iter()
+                            .rev()
+                            .find(|h| h.rect.contains(x, y))
+                            .cloned()
                     });
                     if let Some(hb) = hit {
                         match hb.action {
@@ -573,7 +591,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if rt.quitting {
                     return false;
                 }
-                rt.state.lock().map(|s| s.settings.minimize_to_tray).unwrap_or(false)
+                rt.state
+                    .lock()
+                    .map(|s| s.settings.minimize_to_tray)
+                    .unwrap_or(false)
             });
             if hide_to_tray {
                 RUNTIME.with(|slot| {
@@ -733,7 +754,10 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                     fan_mode: st.fan_state.mode,
                     cpu_fan_pct: st.cpu_slider_pct,
                     gpu_fan_pct: st.gpu_slider_pct,
-                    audio_mode: st.toggles.sound_mode.unwrap_or(rustsense_core::AudioMode::Automatic),
+                    audio_mode: st
+                        .toggles
+                        .sound_mode
+                        .unwrap_or(rustsense_core::AudioMode::Automatic),
                     display_power_saver: st.toggles.display_power_saver.unwrap_or(true),
                     win_key_enabled: st.toggles.win_key_enabled.unwrap_or(true),
                     backlight_30s: st.toggles.backlight_30s.unwrap_or(false),
@@ -756,7 +780,8 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
             if let Ok(mut st) = rt.state.lock() {
                 let new_name = format!("Profile {}", st.next_custom_idx);
                 st.next_custom_idx += 1;
-                rt.worker.send(ServiceCommand::RenameProfile { old_name, new_name });
+                rt.worker
+                    .send(ServiceCommand::RenameProfile { old_name, new_name });
             }
         }
         UiAction::CycleProfilePerf(name) => {
@@ -840,7 +865,8 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
         }
         UiAction::ApplyActiveCurve => {
             if let Ok(st) = rt.state.lock() {
-                rt.worker.send(ServiceCommand::SetFanCurve(st.active_curve.clone()));
+                rt.worker
+                    .send(ServiceCommand::SetFanCurve(st.active_curve.clone()));
             }
         }
         UiAction::ClearFanCurve => rt.worker.send(ServiceCommand::ClearFanCurve),
@@ -870,19 +896,43 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
             }
         }
         UiAction::ToggleBacklight30s => {
-            let next = rt.state.lock().ok().and_then(|s| s.toggles.backlight_30s).map(|v| !v).unwrap_or(true);
+            let next = rt
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.toggles.backlight_30s)
+                .map(|v| !v)
+                .unwrap_or(true);
             rt.worker.send(ServiceCommand::SetBacklight30s(next));
         }
         UiAction::ToggleStickyKey => {
-            let next = rt.state.lock().ok().and_then(|s| s.toggles.sticky_key).map(|v| !v).unwrap_or(true);
+            let next = rt
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.toggles.sticky_key)
+                .map(|v| !v)
+                .unwrap_or(true);
             rt.worker.send(ServiceCommand::SetStickyKey(next));
         }
         UiAction::ToggleWinKey => {
-            let next = rt.state.lock().ok().and_then(|s| s.toggles.win_key_enabled).map(|v| !v).unwrap_or(false);
+            let next = rt
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.toggles.win_key_enabled)
+                .map(|v| !v)
+                .unwrap_or(false);
             rt.worker.send(ServiceCommand::SetWinKey(next));
         }
         UiAction::ToggleDisplayPowerSaver => {
-            let next = rt.state.lock().ok().and_then(|s| s.toggles.display_power_saver).map(|v| !v).unwrap_or(true);
+            let next = rt
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.toggles.display_power_saver)
+                .map(|v| !v)
+                .unwrap_or(true);
             rt.worker.send(ServiceCommand::SetDisplayPowerSaver(next));
         }
         UiAction::SetSoundMode(m) => rt.worker.send(ServiceCommand::SetSoundMode(m)),
@@ -894,7 +944,10 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                         st.startup_registered = next;
                         st.settings.launch_at_startup = next;
                         let _ = st.settings.save();
-                        st.status_message = format!("Start with Windows: {}", if next { "Enabled" } else { "Disabled" });
+                        st.status_message = format!(
+                            "Start with Windows: {}",
+                            if next { "Enabled" } else { "Disabled" }
+                        );
                         st.error_message = None;
                     }
                     Err(e) => st.error_message = Some(e),
@@ -922,7 +975,11 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                 let _ = st.settings.save();
                 st.status_message = format!(
                     "Auto-start service: {}",
-                    if st.settings.auto_start_service { "ON" } else { "OFF" }
+                    if st.settings.auto_start_service {
+                        "ON"
+                    } else {
+                        "OFF"
+                    }
                 );
             }
         }
@@ -941,7 +998,10 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                     _ => 500,
                 };
                 let _ = st.settings.save();
-                st.status_message = format!("Startup splash duration: {} ms", st.settings.startup_splash_ms);
+                st.status_message = format!(
+                    "Startup splash duration: {} ms",
+                    st.settings.startup_splash_ms
+                );
             }
         }
         UiAction::ToggleRestoreView => {
@@ -969,7 +1029,9 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                 };
                 st.settings.sampling_interval_ms = next;
                 let _ = st.settings.save();
-                rt.worker.sampling_ms.store(next, std::sync::atomic::Ordering::Relaxed);
+                rt.worker
+                    .sampling_ms
+                    .store(next, std::sync::atomic::Ordering::Relaxed);
                 rt.worker.send(ServiceCommand::SetSamplingIntervalMs(next));
                 st.status_message = format!("Sampling interval set to {next} ms");
             }
@@ -993,7 +1055,10 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                     _ => "error".into(),
                 };
                 let _ = st.settings.save();
-                st.status_message = format!("Log level saved ({}) — applies on restart", st.settings.log_level);
+                st.status_message = format!(
+                    "Log level saved ({}) — applies on restart",
+                    st.settings.log_level
+                );
             }
         }
         UiAction::RunCheckup => {

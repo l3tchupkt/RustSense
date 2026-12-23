@@ -37,9 +37,11 @@ fn main() {
         Arc::clone(&sampling_ms),
     );
 
-    if let Err(e) =
-        run_ipc_server(Arc::clone(&state), Arc::clone(&shutdown), Arc::clone(&sampling_ms))
-    {
+    if let Err(e) = run_ipc_server(
+        Arc::clone(&state),
+        Arc::clone(&shutdown),
+        Arc::clone(&sampling_ms),
+    ) {
         tracing::error!("IPC server error: {e}");
     }
 

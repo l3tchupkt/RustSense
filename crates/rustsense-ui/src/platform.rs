@@ -1,6 +1,6 @@
 //! Isolated unsafe Win32 platform helpers (DPI, dark title bar, tray icon, startup registry).
 
-use windows::core::{PCWSTR, w};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::System::Registry::{
@@ -135,9 +135,24 @@ pub fn show_tray_menu(hwnd: HWND) -> usize {
         };
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_SHOW, w!("Open RustSense"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_AUTO_FAN, w!("Restore Fans to Auto"));
-        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_PROFILE_GAMING, w!("Profile: Gaming"));
-        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_PROFILE_QUIET, w!("Profile: Quiet Occasion"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            TRAY_CMD_AUTO_FAN,
+            w!("Restore Fans to Auto"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            TRAY_CMD_PROFILE_GAMING,
+            w!("Profile: Gaming"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            TRAY_CMD_PROFILE_QUIET,
+            w!("Profile: Quiet Occasion"),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT, w!("Exit RustSense"));
 
@@ -169,9 +184,10 @@ pub fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = windows::Win32::Foundation::CloseHandle(handle);
             // Bring existing window forward if present.
-            if let Ok(existing) =
-                windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("RustSenseMainWindow"), None)
-            {
+            if let Ok(existing) = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+                w!("RustSenseMainWindow"),
+                None,
+            ) {
                 if !existing.0.is_null() {
                     let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
                         existing,
@@ -320,4 +336,3 @@ pub fn check_latest_release(current_version: &str) -> String {
         None => format!("Current: v{current_version}"),
     }
 }
-

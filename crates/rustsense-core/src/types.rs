@@ -449,7 +449,9 @@ impl Default for AppSettings {
 impl AppSettings {
     pub fn default_path() -> std::path::PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            std::path::PathBuf::from(appdata).join("RustSense").join("settings.json")
+            std::path::PathBuf::from(appdata)
+                .join("RustSense")
+                .join("settings.json")
         } else {
             std::path::PathBuf::from("settings.json")
         }
@@ -660,4 +662,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

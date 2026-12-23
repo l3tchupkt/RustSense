@@ -9,4 +9,3 @@ pub use error::{Result, RustSenseError};
 pub use ipc::{CheckupEntry, IpcRequest, IpcResponse, IPC_PIPE_NAME};
 pub use ring::RingBuffer;
 pub use types::*;
-

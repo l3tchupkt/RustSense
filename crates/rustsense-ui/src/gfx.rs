@@ -7,9 +7,8 @@
 use windows::core::{w, Interface};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
-    D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
@@ -167,7 +166,13 @@ impl GfxContext {
         }
     }
 
-    pub fn ensure_target(&mut self, hwnd: HWND, width_px: u32, height_px: u32, dpi: f32) -> windows::core::Result<()> {
+    pub fn ensure_target(
+        &mut self,
+        hwnd: HWND,
+        width_px: u32,
+        height_px: u32,
+        dpi: f32,
+    ) -> windows::core::Result<()> {
         if self.rt.is_some() {
             return Ok(());
         }
@@ -184,7 +189,10 @@ impl GfxContext {
         };
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd,
-            pixelSize: D2D_SIZE_U { width: width_px.max(1), height: height_px.max(1) },
+            pixelSize: D2D_SIZE_U {
+                width: width_px.max(1),
+                height: height_px.max(1),
+            },
             presentOptions: D2D1_PRESENT_OPTIONS_NONE,
         };
         unsafe {
@@ -201,7 +209,10 @@ impl GfxContext {
             };
             let logo_nav = base
                 .CreateBitmap(
-                    D2D_SIZE_U { width: 32, height: 32 },
+                    D2D_SIZE_U {
+                        width: 32,
+                        height: 32,
+                    },
                     Some(LOGO_NAV_BGRA.as_ptr() as *const _),
                     32 * 4,
                     &bmp_props,
@@ -209,7 +220,10 @@ impl GfxContext {
                 .ok();
             let logo_hero = base
                 .CreateBitmap(
-                    D2D_SIZE_U { width: 256, height: 256 },
+                    D2D_SIZE_U {
+                        width: 256,
+                        height: 256,
+                    },
                     Some(LOGO_HERO_BGRA.as_ptr() as *const _),
                     256 * 4,
                     &bmp_props,
@@ -225,7 +239,10 @@ impl GfxContext {
 
     pub fn resize(&self, width_px: u32, height_px: u32) {
         if let Some(rt) = &self.rt {
-            let size = D2D_SIZE_U { width: width_px.max(1), height: height_px.max(1) };
+            let size = D2D_SIZE_U {
+                width: width_px.max(1),
+                height: height_px.max(1),
+            };
             unsafe {
                 let _ = rt.Resize(&size);
             }
@@ -271,7 +288,9 @@ impl GfxContext {
     }
 
     pub fn fill_rect_a(&self, rect: RectF, color: Rgb, alpha: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
         let r = d2d_rect(rect);
         unsafe {
             b.SetColor(&color.to_d2d(alpha));
@@ -280,7 +299,9 @@ impl GfxContext {
     }
 
     pub fn draw_rect(&self, rect: RectF, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
         let r = d2d_rect(rect);
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
@@ -289,8 +310,14 @@ impl GfxContext {
     }
 
     pub fn fill_round_rect(&self, rect: RectF, radius: f32, color: Rgb) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
-        let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(rect), radiusX: radius, radiusY: radius };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(rect),
+            radiusX: radius,
+            radiusY: radius,
+        };
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
             rt.FillRoundedRectangle(&rr, b);
@@ -298,8 +325,14 @@ impl GfxContext {
     }
 
     pub fn draw_round_rect(&self, rect: RectF, radius: f32, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
-        let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(rect), radiusX: radius, radiusY: radius };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect: d2d_rect(rect),
+            radiusX: radius,
+            radiusY: radius,
+        };
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
             rt.DrawRoundedRectangle(&rr, b, width, None);
@@ -307,10 +340,18 @@ impl GfxContext {
     }
 
     pub fn draw_line(&self, x1: f32, y1: f32, x2: f32, y2: f32, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
-            rt.DrawLine(D2D_POINT_2F { x: x1, y: y1 }, D2D_POINT_2F { x: x2, y: y2 }, b, width, None);
+            rt.DrawLine(
+                D2D_POINT_2F { x: x1, y: y1 },
+                D2D_POINT_2F { x: x2, y: y2 },
+                b,
+                width,
+                None,
+            );
         }
     }
 
@@ -321,19 +362,82 @@ impl GfxContext {
         self.draw_rect(rect, border, 1.0);
         // Subtle corner bracket ticks
         let t = 8.0f32;
-        self.draw_line(rect.left, rect.top, rect.left + t, rect.top, BORDER_STRONG, 1.5);
-        self.draw_line(rect.left, rect.top, rect.left, rect.top + t, BORDER_STRONG, 1.5);
-        self.draw_line(rect.right - t, rect.top, rect.right, rect.top, BORDER_STRONG, 1.5);
-        self.draw_line(rect.right, rect.top, rect.right, rect.top + t, BORDER_STRONG, 1.5);
-        self.draw_line(rect.left, rect.bottom - t, rect.left, rect.bottom, BORDER_STRONG, 1.5);
-        self.draw_line(rect.left, rect.bottom, rect.left + t, rect.bottom, BORDER_STRONG, 1.5);
-        self.draw_line(rect.right - t, rect.bottom, rect.right, rect.bottom, BORDER_STRONG, 1.5);
-        self.draw_line(rect.right, rect.bottom - t, rect.right, rect.bottom, BORDER_STRONG, 1.5);
+        self.draw_line(
+            rect.left,
+            rect.top,
+            rect.left + t,
+            rect.top,
+            BORDER_STRONG,
+            1.5,
+        );
+        self.draw_line(
+            rect.left,
+            rect.top,
+            rect.left,
+            rect.top + t,
+            BORDER_STRONG,
+            1.5,
+        );
+        self.draw_line(
+            rect.right - t,
+            rect.top,
+            rect.right,
+            rect.top,
+            BORDER_STRONG,
+            1.5,
+        );
+        self.draw_line(
+            rect.right,
+            rect.top,
+            rect.right,
+            rect.top + t,
+            BORDER_STRONG,
+            1.5,
+        );
+        self.draw_line(
+            rect.left,
+            rect.bottom - t,
+            rect.left,
+            rect.bottom,
+            BORDER_STRONG,
+            1.5,
+        );
+        self.draw_line(
+            rect.left,
+            rect.bottom,
+            rect.left + t,
+            rect.bottom,
+            BORDER_STRONG,
+            1.5,
+        );
+        self.draw_line(
+            rect.right - t,
+            rect.bottom,
+            rect.right,
+            rect.bottom,
+            BORDER_STRONG,
+            1.5,
+        );
+        self.draw_line(
+            rect.right,
+            rect.bottom - t,
+            rect.right,
+            rect.bottom,
+            BORDER_STRONG,
+            1.5,
+        );
         if hatch {
             for i in 0..5 {
                 let x = rect.left + 12.0 + i as f32 * 5.0;
                 if x + 4.0 < rect.right {
-                    self.draw_line(x, rect.top - 1.0, x + 3.0, rect.top - 4.0, BORDER_STRONG, 1.2);
+                    self.draw_line(
+                        x,
+                        rect.top - 1.0,
+                        x + 3.0,
+                        rect.top - 4.0,
+                        BORDER_STRONG,
+                        1.2,
+                    );
                 }
             }
         }
@@ -341,21 +445,47 @@ impl GfxContext {
 
     /// Draws the official RustSense logo bitmap cleanly with preserved 1:1 aspect ratio.
     pub fn draw_official_logo_nav(&self, cx: f32, cy: f32, size: f32) {
-        let (Some(rt), Some(bmp)) = (&self.rt, &self.logo_nav) else { return };
+        let (Some(rt), Some(bmp)) = (&self.rt, &self.logo_nav) else {
+            return;
+        };
         let half = size * 0.5;
-        let dst = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
+        let dst = D2D_RECT_F {
+            left: cx - half,
+            top: cy - half,
+            right: cx + half,
+            bottom: cy + half,
+        };
         unsafe {
-            rt.DrawBitmap(bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            rt.DrawBitmap(
+                bmp,
+                Some(&dst),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
         }
     }
 
     /// Draws the high-resolution official RustSense logo bitmap as the Home central emblem.
     pub fn draw_official_logo_hero(&self, cx: f32, cy: f32, size: f32) {
-        let (Some(rt), Some(bmp)) = (&self.rt, &self.logo_hero) else { return };
+        let (Some(rt), Some(bmp)) = (&self.rt, &self.logo_hero) else {
+            return;
+        };
         let half = size * 0.5;
-        let dst = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
+        let dst = D2D_RECT_F {
+            left: cx - half,
+            top: cy - half,
+            right: cx + half,
+            bottom: cy + half,
+        };
         unsafe {
-            rt.DrawBitmap(bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            rt.DrawBitmap(
+                bmp,
+                Some(&dst),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
         }
     }
 
@@ -379,7 +509,11 @@ impl GfxContext {
         for i in 0..=24 {
             let deg = start + (i as f32 / 24.0) * sweep;
             let rad = deg.to_radians();
-            let col = if (i as f32 / 24.0) <= fraction { high_col } else { BORDER };
+            let col = if (i as f32 / 24.0) <= fraction {
+                high_col
+            } else {
+                BORDER
+            };
             self.draw_line(
                 cx + tick_r0 * rad.cos(),
                 cy + tick_r0 * rad.sin(),
@@ -397,28 +531,62 @@ impl GfxContext {
             self.draw_arc(cx, cy, radius, start, sweep * first, low_col, stroke);
             if frac > 0.55 {
                 let second = frac - 0.55;
-                self.draw_arc(cx, cy, radius, start + sweep * 0.55, sweep * second, high_col, stroke);
+                self.draw_arc(
+                    cx,
+                    cy,
+                    radius,
+                    start + sweep * 0.55,
+                    sweep * second,
+                    high_col,
+                    stroke,
+                );
             }
         }
     }
 
-    fn draw_arc(&self, cx: f32, cy: f32, radius: f32, start_deg: f32, sweep_deg: f32, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+    fn draw_arc(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        start_deg: f32,
+        sweep_deg: f32,
+        color: Rgb,
+        width: f32,
+    ) {
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
         let sweep = sweep_deg.clamp(0.2, 359.0);
         let a0 = start_deg.to_radians();
         let a1 = (start_deg + sweep).to_radians();
-        let p0 = D2D_POINT_2F { x: cx + radius * a0.cos(), y: cy + radius * a0.sin() };
-        let p1 = D2D_POINT_2F { x: cx + radius * a1.cos(), y: cy + radius * a1.sin() };
+        let p0 = D2D_POINT_2F {
+            x: cx + radius * a0.cos(),
+            y: cy + radius * a0.sin(),
+        };
+        let p1 = D2D_POINT_2F {
+            x: cx + radius * a1.cos(),
+            y: cy + radius * a1.sin(),
+        };
         unsafe {
-            let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(geo) = self.d2d.CreatePathGeometry() else {
+                return;
+            };
             let Ok(sink) = geo.Open() else { return };
             sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
             sink.AddArc(&D2D1_ARC_SEGMENT {
                 point: p1,
-                size: D2D_SIZE_F { width: radius, height: radius },
+                size: D2D_SIZE_F {
+                    width: radius,
+                    height: radius,
+                },
                 rotationAngle: 0.0,
                 sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: if sweep > 180.0 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+                arcSize: if sweep > 180.0 {
+                    D2D1_ARC_SIZE_LARGE
+                } else {
+                    D2D1_ARC_SIZE_SMALL
+                },
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             if sink.Close().is_ok() {
@@ -465,12 +633,19 @@ impl GfxContext {
         if self.pts_scratch.len() < 2 {
             return;
         }
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
         unsafe {
-            let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(geo) = self.d2d.CreatePathGeometry() else {
+                return;
+            };
             let Ok(sink) = geo.Open() else { return };
             sink.BeginFigure(
-                D2D_POINT_2F { x: self.pts_scratch[0].0, y: self.pts_scratch[0].1 },
+                D2D_POINT_2F {
+                    x: self.pts_scratch[0].0,
+                    y: self.pts_scratch[0].1,
+                },
                 D2D1_FIGURE_BEGIN_HOLLOW,
             );
             for &(x, y) in &self.pts_scratch[1..] {
@@ -488,12 +663,19 @@ impl GfxContext {
         if points.len() < 2 {
             return;
         }
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
         unsafe {
-            let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(geo) = self.d2d.CreatePathGeometry() else {
+                return;
+            };
             let Ok(sink) = geo.Open() else { return };
             sink.BeginFigure(
-                D2D_POINT_2F { x: points[0].0, y: points[0].1 },
+                D2D_POINT_2F {
+                    x: points[0].0,
+                    y: points[0].1,
+                },
                 D2D1_FIGURE_BEGIN_HOLLOW,
             );
             for &(x, y) in &points[1..] {
@@ -507,8 +689,17 @@ impl GfxContext {
         }
     }
 
-    pub fn draw_text(&mut self, text: &str, rect: RectF, kind: FontKind, color: Rgb, align: TextAlign) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+    pub fn draw_text(
+        &mut self,
+        text: &str,
+        rect: RectF,
+        kind: FontKind,
+        color: Rgb,
+        align: TextAlign,
+    ) {
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
+            return;
+        };
         let fmt = match kind {
             FontKind::Brand => &self.f_brand,
             FontKind::Title => &self.f_title,
@@ -547,5 +738,10 @@ impl GfxContext {
 }
 
 fn d2d_rect(r: RectF) -> D2D_RECT_F {
-    D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+    D2D_RECT_F {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
 }

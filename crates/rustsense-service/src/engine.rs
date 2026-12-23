@@ -95,15 +95,16 @@ impl ServiceState {
         if snap.battery.cycle_count.is_none() {
             snap.battery.cycle_count = self.battery_meta.2;
         }
-        if let Some(updated_fan) = self
-            .fan
-            .tick(snap.cpu_temp_c, snap.gpu.as_ref().and_then(|g| g.temperature_c))
-        {
+        if let Some(updated_fan) = self.fan.tick(
+            snap.cpu_temp_c,
+            snap.gpu.as_ref().and_then(|g| g.temperature_c),
+        ) {
             if let Err(e) = self.backend.apply_fan_state(&updated_fan) {
                 tracing::warn!("Failed to apply safety fan update: {e}");
             }
         }
-        self.compact_history.push(TelemetryPoint::from_snapshot(&snap));
+        self.compact_history
+            .push(TelemetryPoint::from_snapshot(&snap));
         self.history.push(snap.clone());
         self.latest_snapshot = Some(snap.clone());
         Some(snap)
@@ -168,7 +169,8 @@ impl ServiceState {
             IpcRequest::GetCompactHistory { max_samples } => {
                 let cap = max_samples.min(3600);
                 let skip = self.compact_history.len().saturating_sub(cap);
-                let pts: Vec<TelemetryPoint> = self.compact_history.iter().skip(skip).copied().collect();
+                let pts: Vec<TelemetryPoint> =
+                    self.compact_history.iter().skip(skip).copied().collect();
                 IpcResponse::CompactHistory(pts)
             }
             IpcRequest::ClearHistory => {

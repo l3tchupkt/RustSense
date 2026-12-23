@@ -154,7 +154,9 @@ fn read_one_json_object(reader: &mut impl Read) -> Result<String> {
             }
         }
         if buf.len() > 262_144 {
-            return Err(RustSenseError::Protocol("response exceeded 256 KiB limit".into()));
+            return Err(RustSenseError::Protocol(
+                "response exceeded 256 KiB limit".into(),
+            ));
         }
     }
     Err(RustSenseError::Protocol(
@@ -177,4 +179,3 @@ mod tests {
         assert_eq!(v["data"], "1.2.{3}");
     }
 }
-

@@ -62,4 +62,3 @@ impl IpcClient {
         matches!(self.send(&IpcRequest::Ping), Ok(IpcResponse::Pong { .. }))
     }
 }
-

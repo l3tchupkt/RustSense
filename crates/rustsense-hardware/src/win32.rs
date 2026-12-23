@@ -22,9 +22,18 @@ impl CpuUsageSampler {
         use windows_sys::Win32::Foundation::FILETIME;
         use windows_sys::Win32::System::Threading::GetSystemTimes;
 
-        let mut idle = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-        let mut kernel = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-        let mut user = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let mut idle = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut kernel = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let mut user = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
 
         // SAFETY: Output pointers refer to valid stack-allocated FILETIME structs.
         let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
@@ -119,7 +128,9 @@ pub fn read_power_status() -> BatterySnapshot {
 /// Reads the primary display's current `(width, height, refresh_hz)`.
 #[cfg(windows)]
 pub fn read_display_mode() -> Option<(u32, u32, u32)> {
-    use windows_sys::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS,
+    };
 
     let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
     dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
@@ -173,7 +184,9 @@ pub fn read_hklm_string(_subkey: &str, _value_name: &str) -> Option<String> {
 /// Reads a DWORD value from `HKLM\<subkey>\<value>`.
 #[cfg(windows)]
 pub fn read_hklm_dword(subkey: &str, value_name: &str) -> Option<u32> {
-    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
+    };
 
     let subkey_w: Vec<u16> = subkey.encode_utf16().chain(Some(0)).collect();
     let val_w: Vec<u16> = value_name.encode_utf16().chain(Some(0)).collect();
@@ -199,4 +212,3 @@ pub fn read_hklm_dword(subkey: &str, value_name: &str) -> Option<u32> {
 pub fn read_hklm_dword(_subkey: &str, _value_name: &str) -> Option<u32> {
     None
 }
-

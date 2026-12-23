@@ -16,4 +16,3 @@ pub trait HardwareBackend: Send {
     fn set_sound_mode(&mut self, mode: AudioMode) -> Result<()>;
     fn set_display_power_saver(&mut self, enabled: bool) -> Result<()>;
 }
-

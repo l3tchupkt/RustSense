@@ -10,7 +10,9 @@ fn main() {
     }
 
     let Some(rc_exe) = find_rc_exe() else {
-        println!("cargo:warning=rc.exe not found; skipping Windows icon/version resource embedding");
+        println!(
+            "cargo:warning=rc.exe not found; skipping Windows icon/version resource embedding"
+        );
         return;
     };
 
@@ -24,7 +26,10 @@ fn main() {
 
     match status {
         Ok(s) if s.success() => {
-            println!("cargo:rustc-link-arg-bin=rustsense-service={}", res_path.display());
+            println!(
+                "cargo:rustc-link-arg-bin=rustsense-service={}",
+                res_path.display()
+            );
         }
         Ok(s) => {
             println!("cargo:warning=rc.exe exited with {s}");
@@ -59,4 +64,3 @@ fn find_rc_exe() -> Option<PathBuf> {
     candidates.sort();
     candidates.pop()
 }
-

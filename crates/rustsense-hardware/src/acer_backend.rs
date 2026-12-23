@@ -59,7 +59,12 @@ impl AcerServiceBackend {
         })
     }
 
-    pub fn set_battery_metadata(&mut self, full_mwh: Option<u32>, design_mwh: Option<u32>, cycles: Option<u32>) {
+    pub fn set_battery_metadata(
+        &mut self,
+        full_mwh: Option<u32>,
+        design_mwh: Option<u32>,
+        cycles: Option<u32>,
+    ) {
         self.cached_battery_meta = Some((full_mwh, design_mwh, cycles));
     }
 
@@ -131,19 +136,30 @@ impl HardwareBackend for AcerServiceBackend {
                         .and_then(|v| v.as_f64())
                         .unwrap_or(0.0)
                         .clamp(0.0, 100.0) as f32;
-                    snap.ram_total_mb = d
-                        .get("RAM_TOTAL")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0) as f32;
+                    snap.ram_total_mb =
+                        d.get("RAM_TOTAL").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                     snap.ram_used_mb = snap.ram_total_mb * (snap.ram_usage_pct / 100.0);
                     snap.ram_freq_mhz = d.get("RAM_FREQUENCY").and_then(as_f32_pos);
-                    snap.wifi_down_kbps = d.get("WIFI_DOWNLOAD").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    snap.wifi_up_kbps = d.get("WIFI_UPLOAD").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    snap.eth_down_kbps = d.get("ETHERNET_DOWNLOAD").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    snap.eth_up_kbps = d.get("ETHERNET_UPLOAD").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    snap.wifi_down_kbps = d
+                        .get("WIFI_DOWNLOAD")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    snap.wifi_up_kbps =
+                        d.get("WIFI_UPLOAD").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                    snap.eth_down_kbps = d
+                        .get("ETHERNET_DOWNLOAD")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
+                    snap.eth_up_kbps = d
+                        .get("ETHERNET_UPLOAD")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0) as f32;
 
                     // Fallback GPU object from SysMon if NVIDIA query is unavailable
-                    let gpu_usage = d.get("GPU1_USAGE").and_then(|v| v.as_f64()).map(|x| x as f32);
+                    let gpu_usage = d
+                        .get("GPU1_USAGE")
+                        .and_then(|v| v.as_f64())
+                        .map(|x| x as f32);
                     let gpu_temp = d.get("GPU1_TEMPERATURE").and_then(as_f32_pos);
                     let gpu_freq = d.get("GPU1_FREQUENCY").and_then(as_u32);
                     let gpu_max_freq = d.get("GPU1_MAX_FREQUENCY").and_then(as_u32);
@@ -196,7 +212,9 @@ impl HardwareBackend for AcerServiceBackend {
                 message: "FAN_CONTROL read failed".into(),
             });
         }
-        let d = resp.get("data").ok_or_else(|| RustSenseError::Protocol("missing data".into()))?;
+        let d = resp
+            .get("data")
+            .ok_or_else(|| RustSenseError::Protocol("missing data".into()))?;
         let mode = match d.get("mode").and_then(|v| v.as_u64()).unwrap_or(0) {
             1 => FanMode::Max,
             2 => FanMode::Custom,
@@ -213,8 +231,13 @@ impl HardwareBackend for AcerServiceBackend {
                             .and_then(|v| v.as_str())
                             .unwrap_or("FAN")
                             .to_string(),
-                        fan_index: item.get("fan_index").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                        auto: item.get("fan_custom_auto").and_then(|v| v.as_u64()).unwrap_or(1) != 0,
+                        fan_index: item.get("fan_index").and_then(|v| v.as_u64()).unwrap_or(0)
+                            as u32,
+                        auto: item
+                            .get("fan_custom_auto")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(1)
+                            != 0,
                         speed_pct: item
                             .get("fan_custom_speed")
                             .and_then(|v| v.as_u64())
@@ -425,23 +448,33 @@ impl HardwareBackend for NativeWindowsBackend {
     }
 
     fn set_backlight_30s(&mut self, _enabled: bool) -> Result<()> {
-        Err(RustSenseError::UnsupportedFeature("AcerAgentService unavailable".into()))
+        Err(RustSenseError::UnsupportedFeature(
+            "AcerAgentService unavailable".into(),
+        ))
     }
 
     fn set_sticky_key(&mut self, _enabled: bool) -> Result<()> {
-        Err(RustSenseError::UnsupportedFeature("AcerAgentService unavailable".into()))
+        Err(RustSenseError::UnsupportedFeature(
+            "AcerAgentService unavailable".into(),
+        ))
     }
 
     fn set_win_key(&mut self, _enabled: bool) -> Result<()> {
-        Err(RustSenseError::UnsupportedFeature("AcerAgentService unavailable".into()))
+        Err(RustSenseError::UnsupportedFeature(
+            "AcerAgentService unavailable".into(),
+        ))
     }
 
     fn set_sound_mode(&mut self, _mode: AudioMode) -> Result<()> {
-        Err(RustSenseError::UnsupportedFeature("AcerAgentService unavailable".into()))
+        Err(RustSenseError::UnsupportedFeature(
+            "AcerAgentService unavailable".into(),
+        ))
     }
 
     fn set_display_power_saver(&mut self, _enabled: bool) -> Result<()> {
-        Err(RustSenseError::UnsupportedFeature("AcerSysMonitorService unavailable".into()))
+        Err(RustSenseError::UnsupportedFeature(
+            "AcerSysMonitorService unavailable".into(),
+        ))
     }
 }
 
@@ -525,8 +558,11 @@ fn probe_capabilities(agent: &AcerTcpClient, sysmon: &AcerTcpClient) -> Capabili
         if result_code(&r) == Some(0) {
             if let Some(d) = r.get("data") {
                 caps.keyboard_led_type = d.get("keyboard_led_type").and_then(as_u32);
-                caps.keyboard_color_control =
-                    d.get("keyboard_backlight_color_control").and_then(as_u32).unwrap_or(0) != 0;
+                caps.keyboard_color_control = d
+                    .get("keyboard_backlight_color_control")
+                    .and_then(as_u32)
+                    .unwrap_or(0)
+                    != 0;
                 caps.lightbar_type = d.get("lightbar_type").and_then(as_u32);
                 caps.keyboard_lighting = if caps.keyboard_led_type.is_some() {
                     FeatureStatus::Supported
@@ -577,13 +613,12 @@ fn probe_capabilities(agent: &AcerTcpClient, sysmon: &AcerTcpClient) -> Capabili
     }
 
     if let Ok(r) = sysmon.init_query("SUPPORT_DISPLAY_POWER_SAVER") {
-        caps.display_power_saver = if result_code(&r) == Some(0)
-            && r.get("data").and_then(as_u32).unwrap_or(0) != 0
-        {
-            FeatureStatus::HardwareVerified
-        } else {
-            FeatureStatus::Unsupported
-        };
+        caps.display_power_saver =
+            if result_code(&r) == Some(0) && r.get("data").and_then(as_u32).unwrap_or(0) != 0 {
+                FeatureStatus::HardwareVerified
+            } else {
+                FeatureStatus::Unsupported
+            };
     }
 
     let sysmon_up = sysmon.is_reachable();
@@ -630,4 +665,3 @@ fn as_f32_pos(v: &Value) -> Option<f32> {
 fn as_u32(v: &Value) -> Option<u32> {
     v.as_u64().map(|x| x as u32)
 }
-

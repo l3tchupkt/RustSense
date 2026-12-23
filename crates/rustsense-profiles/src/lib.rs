@@ -23,7 +23,8 @@ impl ScenarioProfile {
         vec![
             Self {
                 name: "Daily Use".to_string(),
-                description: "Balanced acoustics, adaptive display refresh, Automatic DTS audio".to_string(),
+                description: "Balanced acoustics, adaptive display refresh, Automatic DTS audio"
+                    .to_string(),
                 performance_mode: PerformanceMode::Balanced,
                 fan_mode: FanMode::Auto,
                 cpu_fan_pct: 50,
@@ -36,7 +37,9 @@ impl ScenarioProfile {
             },
             Self {
                 name: "Gaming".to_string(),
-                description: "Performance power plan, aggressive cooling, Shooter DTS, Win key locked".to_string(),
+                description:
+                    "Performance power plan, aggressive cooling, Shooter DTS, Win key locked"
+                        .to_string(),
                 performance_mode: PerformanceMode::Performance,
                 fan_mode: FanMode::Auto,
                 cpu_fan_pct: 80,
@@ -49,7 +52,8 @@ impl ScenarioProfile {
             },
             Self {
                 name: "Quiet Occasion".to_string(),
-                description: "Quiet profile, Display Power Saver enabled, 30s backlight timeout".to_string(),
+                description: "Quiet profile, Display Power Saver enabled, 30s backlight timeout"
+                    .to_string(),
                 performance_mode: PerformanceMode::Quiet,
                 fan_mode: FanMode::Auto,
                 cpu_fan_pct: 30,
@@ -87,7 +91,9 @@ impl Default for ProfileStore {
 impl ProfileStore {
     pub fn default_path() -> PathBuf {
         if let Ok(appdata) = std::env::var("APPDATA") {
-            PathBuf::from(appdata).join("RustSense").join("profiles.json")
+            PathBuf::from(appdata)
+                .join("RustSense")
+                .join("profiles.json")
         } else {
             PathBuf::from("profiles.json")
         }
@@ -170,7 +176,9 @@ impl ProfileStore {
     pub fn rename(&mut self, old_name: &str, new_name: &str) -> Result<()> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
-            return Err(RustSenseError::SafetyViolation("profile name cannot be empty".into()));
+            return Err(RustSenseError::SafetyViolation(
+                "profile name cannot be empty".into(),
+            ));
         }
         let idx = self
             .profiles
@@ -225,4 +233,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

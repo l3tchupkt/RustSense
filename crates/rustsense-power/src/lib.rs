@@ -60,7 +60,10 @@ pub fn set_active_power_plan(guid: &str) -> Result<()> {
 }
 
 /// Maps a logical `PerformanceMode` to the best matching installed Windows power plan.
-pub fn select_plan_for_mode(plans: &[PowerPlanInfo], mode: PerformanceMode) -> Option<&PowerPlanInfo> {
+pub fn select_plan_for_mode(
+    plans: &[PowerPlanInfo],
+    mode: PerformanceMode,
+) -> Option<&PowerPlanInfo> {
     let keywords: &[&str] = match mode {
         PerformanceMode::Quiet | PerformanceMode::Eco => &["power saver", "quiet", "balanced"],
         PerformanceMode::Balanced => &["acer", "balanced"],
@@ -138,9 +141,10 @@ Power Scheme GUID: 8e617de9-df90-44b5-8a9e-ecb2e70936fd  (Ultimate Power Plan) *
         assert_eq!(plans[0].name, "Acer");
         assert!(plans[2].active);
         assert_eq!(
-            select_plan_for_mode(&plans, PerformanceMode::Turbo).unwrap().name,
+            select_plan_for_mode(&plans, PerformanceMode::Turbo)
+                .unwrap()
+                .name,
             "Ultimate Power Plan"
         );
     }
 }
-

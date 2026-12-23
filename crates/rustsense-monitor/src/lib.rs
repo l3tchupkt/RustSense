@@ -25,13 +25,35 @@ pub fn collect_system_info() -> SystemInfo {
     info
 }
 
-pub fn run_health_checkup(info: &SystemInfo, battery_health_pct: Option<f32>, battery_cycles: Option<u32>) -> Vec<HealthCheckItem> {
+pub fn run_health_checkup(
+    info: &SystemInfo,
+    battery_health_pct: Option<f32>,
+    battery_cycles: Option<u32>,
+) -> Vec<HealthCheckItem> {
     let mut items = Vec::new();
     let batt_status = match battery_health_pct {
-        Some(pct) if pct >= 80.0 => ("Good", format!("{pct:.1}% capacity remaining ({} cycles)", battery_cycles.unwrap_or(0))),
-        Some(pct) if pct >= 60.0 => ("Fair", format!("{pct:.1}% capacity remaining — consider calibration")),
-        Some(pct) => ("Attention", format!("{pct:.1}% capacity remaining — battery wear detected")),
-        None => ("Info", format!("Design capacity unavailable ({} cycles recorded)", battery_cycles.unwrap_or(0))),
+        Some(pct) if pct >= 80.0 => (
+            "Good",
+            format!(
+                "{pct:.1}% capacity remaining ({} cycles)",
+                battery_cycles.unwrap_or(0)
+            ),
+        ),
+        Some(pct) if pct >= 60.0 => (
+            "Fair",
+            format!("{pct:.1}% capacity remaining — consider calibration"),
+        ),
+        Some(pct) => (
+            "Attention",
+            format!("{pct:.1}% capacity remaining — battery wear detected"),
+        ),
+        None => (
+            "Info",
+            format!(
+                "Design capacity unavailable ({} cycles recorded)",
+                battery_cycles.unwrap_or(0)
+            ),
+        ),
     };
     items.push(HealthCheckItem {
         component: "Battery".into(),
@@ -48,14 +70,21 @@ pub fn run_health_checkup(info: &SystemInfo, battery_health_pct: Option<f32>, ba
         items.push(HealthCheckItem {
             component: format!("Storage ({})", disk.model),
             status,
-            detail: format!("{:.0} GB {} ({})", disk.size_gb, disk.media_type, disk.firmware),
+            detail: format!(
+                "{:.0} GB {} ({})",
+                disk.size_gb, disk.media_type, disk.firmware
+            ),
         });
     }
 
     items.push(HealthCheckItem {
         component: "Memory".into(),
         status: "Good".into(),
-        detail: format!("{:.1} GB installed across {} DIMM slot(s)", info.total_memory_gb, info.memory.len()),
+        detail: format!(
+            "{:.1} GB installed across {} DIMM slot(s)",
+            info.total_memory_gb,
+            info.memory.len()
+        ),
     });
 
     items
@@ -202,4 +231,3 @@ pub fn mock_system_info() -> SystemInfo {
         display_max_refresh_hz: Some(165),
     }
 }
-

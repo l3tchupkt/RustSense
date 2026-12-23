@@ -11,8 +11,12 @@ pub fn run_ipc_server(
     shutdown: Arc<AtomicBool>,
     sampling_ms: Arc<AtomicU64>,
 ) -> std::io::Result<()> {
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FlushFileBuffers, ReadFile, WriteFile, PIPE_ACCESS_DUPLEX,
+    };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_MESSAGE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_MESSAGE, PIPE_WAIT,
@@ -36,7 +40,10 @@ pub fn run_ipc_server(
             )
         };
         if handle == INVALID_HANDLE_VALUE {
-            tracing::error!("CreateNamedPipeW failed: {}", std::io::Error::last_os_error());
+            tracing::error!(
+                "CreateNamedPipeW failed: {}",
+                std::io::Error::last_os_error()
+            );
             std::thread::sleep(std::time::Duration::from_millis(500));
             continue;
         }
@@ -110,4 +117,3 @@ pub fn run_ipc_server(
     }
     Ok(())
 }
-

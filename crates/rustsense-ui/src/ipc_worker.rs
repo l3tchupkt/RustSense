@@ -22,12 +22,19 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub enum ServiceCommand {
     SetFanMode(FanMode),
-    SetCustomFan { fan_name: String, auto: bool, speed_pct: u8 },
+    SetCustomFan {
+        fan_name: String,
+        auto: bool,
+        speed_pct: u8,
+    },
     SetFanCurve(FanCurve),
     ClearFanCurve,
     ApplyProfile(String),
     UpsertProfile(ProfilePayload),
-    RenameProfile { old_name: String, new_name: String },
+    RenameProfile {
+        old_name: String,
+        new_name: String,
+    },
     DeleteProfile(String),
     SetPerformanceMode(PerformanceMode),
     SetPowerPlan(String),
@@ -98,14 +105,30 @@ impl IpcWorker {
                     let timeout = if paused_bg.load(Ordering::Relaxed) {
                         Duration::from_millis(500)
                     } else {
-                        Duration::from_millis(sampling_bg.load(Ordering::Relaxed).clamp(500, 10_000))
+                        Duration::from_millis(
+                            sampling_bg.load(Ordering::Relaxed).clamp(500, 10_000),
+                        )
                     };
 
                     match rx.recv_timeout(timeout) {
                         Ok(cmd) => {
-                            process_command(cmd, &client, &state, &mut connected, use_mock, &mut owned_service);
+                            process_command(
+                                cmd,
+                                &client,
+                                &state,
+                                &mut connected,
+                                use_mock,
+                                &mut owned_service,
+                            );
                             while let Ok(next) = rx.try_recv() {
-                                process_command(next, &client, &state, &mut connected, use_mock, &mut owned_service);
+                                process_command(
+                                    next,
+                                    &client,
+                                    &state,
+                                    &mut connected,
+                                    use_mock,
+                                    &mut owned_service,
+                                );
                             }
                             notify_hwnd(hwnd_bg.load(Ordering::Relaxed));
                             continue;
@@ -170,7 +193,9 @@ impl IpcWorker {
                         .unwrap_or(false);
                     if need_meta && last_meta_retry.elapsed() >= Duration::from_secs(2) {
                         last_meta_retry = Instant::now();
-                        if let Ok(IpcResponse::SystemInfo(info)) = client.send(&IpcRequest::GetSystemInfo) {
+                        if let Ok(IpcResponse::SystemInfo(info)) =
+                            client.send(&IpcRequest::GetSystemInfo)
+                        {
                             if !info.cpu_name.is_empty() {
                                 if let Ok(mut st) = state.lock() {
                                     st.system_info = info;
@@ -187,7 +212,8 @@ impl IpcWorker {
                                 st.toggles = t;
                             }
                         }
-                        if let Ok(IpcResponse::FanState(fs)) = client.send(&IpcRequest::GetFanState) {
+                        if let Ok(IpcResponse::FanState(fs)) = client.send(&IpcRequest::GetFanState)
+                        {
                             if let Ok(mut st) = state.lock() {
                                 st.fan_state = fs;
                             }
@@ -271,7 +297,8 @@ fn hydrate_initial(client: &IpcClient, state: &Arc<Mutex<AppState>>) -> bool {
     let Ok(IpcResponse::Pong { version, .. }) = client.send(&IpcRequest::Ping) else {
         if let Ok(mut st) = state.lock() {
             st.service_connected = false;
-            st.status_message = "Service offline — click Reconnect or start rustsense-service.exe".into();
+            st.status_message =
+                "Service offline — click Reconnect or start rustsense-service.exe".into();
         }
         return false;
     };
@@ -391,14 +418,20 @@ fn process_command(
                     st.error_message = None;
                 }
             }
-            Ok(IpcResponse::Error { message }) => set_status("Fan mode rejected".into(), Some(message)),
+            Ok(IpcResponse::Error { message }) => {
+                set_status("Fan mode rejected".into(), Some(message))
+            }
             Err(e) => {
                 *connected = false;
                 set_status("Service disconnected".into(), Some(e.to_string()));
             }
             _ => {}
         },
-        ServiceCommand::SetCustomFan { fan_name, auto, speed_pct } => {
+        ServiceCommand::SetCustomFan {
+            fan_name,
+            auto,
+            speed_pct,
+        } => {
             match client.send(&IpcRequest::SetCustomFanSpeed {
                 fan_name: fan_name.clone(),
                 auto,
@@ -411,25 +444,31 @@ fn process_command(
                         st.error_message = None;
                     }
                 }
-                Ok(IpcResponse::Error { message }) => set_status("Fan update failed".into(), Some(message)),
+                Ok(IpcResponse::Error { message }) => {
+                    set_status("Fan update failed".into(), Some(message))
+                }
                 Err(e) => set_status("IPC error".into(), Some(e.to_string())),
                 _ => {}
             }
         }
-        ServiceCommand::SetFanCurve(curve) => match client.send(&IpcRequest::SetFanCurve(curve.clone())) {
-            Ok(IpcResponse::FanState(fs)) => {
-                if let Ok(mut st) = state.lock() {
-                    st.fan_state = fs;
-                    st.saved_curve = curve;
-                    st.curve_edit_state = crate::state::CurveEditState::Active;
-                    st.status_message = "Custom fan curve applied & active".into();
-                    st.error_message = None;
+        ServiceCommand::SetFanCurve(curve) => {
+            match client.send(&IpcRequest::SetFanCurve(curve.clone())) {
+                Ok(IpcResponse::FanState(fs)) => {
+                    if let Ok(mut st) = state.lock() {
+                        st.fan_state = fs;
+                        st.saved_curve = curve;
+                        st.curve_edit_state = crate::state::CurveEditState::Active;
+                        st.status_message = "Custom fan curve applied & active".into();
+                        st.error_message = None;
+                    }
                 }
+                Ok(IpcResponse::Error { message }) => {
+                    set_status("Curve rejected".into(), Some(message))
+                }
+                Err(e) => set_status("IPC error".into(), Some(e.to_string())),
+                _ => {}
             }
-            Ok(IpcResponse::Error { message }) => set_status("Curve rejected".into(), Some(message)),
-            Err(e) => set_status("IPC error".into(), Some(e.to_string())),
-            _ => {}
-        },
+        }
         ServiceCommand::ClearFanCurve => match client.send(&IpcRequest::ClearFanCurve) {
             Ok(IpcResponse::FanState(fs)) => {
                 if let Ok(mut st) = state.lock() {
@@ -439,7 +478,9 @@ fn process_command(
                     st.error_message = None;
                 }
             }
-            Ok(IpcResponse::Error { message }) => set_status("Restore Auto failed".into(), Some(message)),
+            Ok(IpcResponse::Error { message }) => {
+                set_status("Restore Auto failed".into(), Some(message))
+            }
             Err(e) => set_status("IPC error".into(), Some(e.to_string())),
             _ => {}
         },
@@ -451,7 +492,10 @@ fn process_command(
                 }
                 Ok(IpcResponse::Error { message }) => {
                     let _ = hydrate_initial(client, state);
-                    set_status(format!("Profile \"{name}\" partially applied"), Some(message));
+                    set_status(
+                        format!("Profile \"{name}\" partially applied"),
+                        Some(message),
+                    );
                 }
                 Err(e) => set_status("IPC error".into(), Some(e.to_string())),
                 _ => {}
@@ -480,12 +524,16 @@ fn process_command(
                         st.error_message = None;
                     }
                 }
-                Ok(IpcResponse::Error { message }) => set_status("Rename failed".into(), Some(message)),
+                Ok(IpcResponse::Error { message }) => {
+                    set_status("Rename failed".into(), Some(message))
+                }
                 Err(e) => set_status("IPC error".into(), Some(e.to_string())),
                 _ => {}
             }
         }
-        ServiceCommand::DeleteProfile(name) => match client.send(&IpcRequest::DeleteProfile { name }) {
+        ServiceCommand::DeleteProfile(name) => match client
+            .send(&IpcRequest::DeleteProfile { name })
+        {
             Ok(IpcResponse::ProfileList { active, profiles }) => {
                 if let Ok(mut st) = state.lock() {
                     st.active_profile = active;
@@ -498,29 +546,41 @@ fn process_command(
             Err(e) => set_status("IPC error".into(), Some(e.to_string())),
             _ => {}
         },
-        ServiceCommand::SetPerformanceMode(mode) => match client.send(&IpcRequest::SetPerformanceMode(mode)) {
+        ServiceCommand::SetPerformanceMode(mode) => match client
+            .send(&IpcRequest::SetPerformanceMode(mode))
+        {
             Ok(IpcResponse::Ok) => {
-                if let Ok(IpcResponse::PowerPlans(plans)) = client.send(&IpcRequest::GetPowerPlans) {
+                if let Ok(IpcResponse::PowerPlans(plans)) = client.send(&IpcRequest::GetPowerPlans)
+                {
                     if let Ok(mut st) = state.lock() {
                         st.power_plans = plans;
                     }
                 }
-                set_status(format!("{} mode applied (Windows power plan)", mode.label()), None);
+                set_status(
+                    format!("{} mode applied (Windows power plan)", mode.label()),
+                    None,
+                );
             }
-            Ok(IpcResponse::Error { message }) => set_status("Mode change failed".into(), Some(message)),
+            Ok(IpcResponse::Error { message }) => {
+                set_status("Mode change failed".into(), Some(message))
+            }
             Err(e) => set_status("IPC error".into(), Some(e.to_string())),
             _ => {}
         },
-        ServiceCommand::SetPowerPlan(guid) => match client.send(&IpcRequest::SetPowerPlan { guid }) {
+        ServiceCommand::SetPowerPlan(guid) => match client.send(&IpcRequest::SetPowerPlan { guid })
+        {
             Ok(IpcResponse::Ok) => {
-                if let Ok(IpcResponse::PowerPlans(plans)) = client.send(&IpcRequest::GetPowerPlans) {
+                if let Ok(IpcResponse::PowerPlans(plans)) = client.send(&IpcRequest::GetPowerPlans)
+                {
                     if let Ok(mut st) = state.lock() {
                         st.power_plans = plans;
                     }
                 }
                 set_status("Windows power plan switched".into(), None);
             }
-            Ok(IpcResponse::Error { message }) => set_status("Power plan switch failed".into(), Some(message)),
+            Ok(IpcResponse::Error { message }) => {
+                set_status("Power plan switch failed".into(), Some(message))
+            }
             Err(e) => set_status("IPC error".into(), Some(e.to_string())),
             _ => {}
         },
@@ -532,7 +592,9 @@ fn process_command(
                     st.error_message = None;
                 }
             }
-            Ok(IpcResponse::Error { message }) => set_status("Audio mode failed".into(), Some(message)),
+            Ok(IpcResponse::Error { message }) => {
+                set_status("Audio mode failed".into(), Some(message))
+            }
             Err(e) => set_status("IPC error".into(), Some(e.to_string())),
             _ => {}
         },
@@ -540,7 +602,8 @@ fn process_command(
             Ok(IpcResponse::Ok) => {
                 if let Ok(mut st) = state.lock() {
                     st.toggles.backlight_30s = Some(v);
-                    st.status_message = format!("Backlight 30s timeout: {}", if v { "ON" } else { "OFF" });
+                    st.status_message =
+                        format!("Backlight 30s timeout: {}", if v { "ON" } else { "OFF" });
                     st.error_message = None;
                 }
             }
@@ -564,7 +627,8 @@ fn process_command(
             Ok(IpcResponse::Ok) => {
                 if let Ok(mut st) = state.lock() {
                     st.toggles.win_key_enabled = Some(v);
-                    st.status_message = format!("Windows Key: {}", if v { "Enabled" } else { "Locked" });
+                    st.status_message =
+                        format!("Windows Key: {}", if v { "Enabled" } else { "Locked" });
                     st.error_message = None;
                 }
             }
@@ -582,7 +646,9 @@ fn process_command(
                         st.error_message = None;
                     }
                 }
-                Ok(IpcResponse::Error { message }) => set_status("Toggle failed".into(), Some(message)),
+                Ok(IpcResponse::Error { message }) => {
+                    set_status("Toggle failed".into(), Some(message))
+                }
                 Err(e) => set_status("IPC error".into(), Some(e.to_string())),
                 _ => {}
             }
@@ -608,7 +674,9 @@ fn process_command(
                     st.error_message = None;
                 }
             }
-            Ok(IpcResponse::Error { message }) => set_status("Checkup failed".into(), Some(message)),
+            Ok(IpcResponse::Error { message }) => {
+                set_status("Checkup failed".into(), Some(message))
+            }
             Err(e) => set_status("IPC error".into(), Some(e.to_string())),
             _ => {}
         },

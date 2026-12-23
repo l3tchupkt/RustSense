@@ -212,4 +212,3 @@ impl HardwareBackend for MockBackend {
         Ok(())
     }
 }
-

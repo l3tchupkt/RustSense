@@ -16,13 +16,23 @@ pub enum IpcRequest {
     Ping,
     GetCapabilities,
     GetTelemetry,
-    GetHistory { max_samples: usize },
-    GetCompactHistory { max_samples: usize },
+    GetHistory {
+        max_samples: usize,
+    },
+    GetCompactHistory {
+        max_samples: usize,
+    },
     ClearHistory,
     GetSystemInfo,
     GetFanState,
-    SetFanMode { mode: FanMode },
-    SetCustomFanSpeed { fan_name: String, auto: bool, speed_pct: u8 },
+    SetFanMode {
+        mode: FanMode,
+    },
+    SetCustomFanSpeed {
+        fan_name: String,
+        auto: bool,
+        speed_pct: u8,
+    },
     GetFanCurve,
     SetFanCurve(FanCurve),
     ClearFanCurve,
@@ -33,16 +43,27 @@ pub enum IpcRequest {
     SetSoundMode(AudioMode),
     SetDisplayPowerSaver(bool),
     GetPowerPlans,
-    SetPowerPlan { guid: String },
+    SetPowerPlan {
+        guid: String,
+    },
     SetPerformanceMode(PerformanceMode),
-    ApplyProfile { name: String },
+    ApplyProfile {
+        name: String,
+    },
     ListProfiles,
     GetProfiles,
     UpsertProfile(ProfilePayload),
-    RenameProfile { old_name: String, new_name: String },
-    DeleteProfile { name: String },
+    RenameProfile {
+        old_name: String,
+        new_name: String,
+    },
+    DeleteProfile {
+        name: String,
+    },
     RunCheckup,
-    SetSamplingIntervalMs { interval_ms: u64 },
+    SetSamplingIntervalMs {
+        interval_ms: u64,
+    },
     SetSamplingMode(SamplingMode),
     Shutdown,
 }
@@ -52,7 +73,10 @@ pub enum IpcRequest {
 #[serde(tag = "status", content = "data")]
 pub enum IpcResponse {
     Ok,
-    Pong { version: String, uptime_secs: u64 },
+    Pong {
+        version: String,
+        uptime_secs: u64,
+    },
     Capabilities(CapabilityReport),
     Telemetry(TelemetrySnapshot),
     History(Vec<TelemetrySnapshot>),
@@ -63,9 +87,14 @@ pub enum IpcResponse {
     Toggles(DeviceToggles),
     PowerPlans(Vec<PowerPlanInfo>),
     Profiles(Vec<String>),
-    ProfileList { active: String, profiles: Vec<ProfilePayload> },
+    ProfileList {
+        active: String,
+        profiles: Vec<ProfilePayload>,
+    },
     Checkup(Vec<CheckupEntry>),
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -17,11 +17,16 @@ pub use mock_backend::MockBackend;
 pub fn create_live_backend() -> Box<dyn HardwareBackend> {
     match AcerServiceBackend::connect() {
         Ok(backend) => {
-            tracing::info!("Connected to AcerServiceBackend ({})", backend.capabilities().model_name);
+            tracing::info!(
+                "Connected to AcerServiceBackend ({})",
+                backend.capabilities().model_name
+            );
             Box::new(backend)
         }
         Err(err) => {
-            tracing::warn!("Acer services unavailable ({err}); falling back to native Windows backend");
+            tracing::warn!(
+                "Acer services unavailable ({err}); falling back to native Windows backend"
+            );
             Box::new(acer_backend::NativeWindowsBackend::new())
         }
     }
@@ -41,4 +46,3 @@ pub fn command_no_window(program: &str) -> std::process::Command {
 pub fn command_no_window(program: &str) -> std::process::Command {
     std::process::Command::new(program)
 }
-

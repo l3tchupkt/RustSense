@@ -18,15 +18,25 @@ fn mock_service_lifecycle_and_safety() {
     // Capabilities mark unsupported features honestly
     match state.handle_request(IpcRequest::GetCapabilities, &shutdown, &sampling) {
         IpcResponse::Capabilities(caps) => {
-            assert_eq!(caps.gpu_overclocking, rustsense_core::FeatureStatus::Unsupported);
-            assert_eq!(caps.lcd_overdrive, rustsense_core::FeatureStatus::Unsupported);
+            assert_eq!(
+                caps.gpu_overclocking,
+                rustsense_core::FeatureStatus::Unsupported
+            );
+            assert_eq!(
+                caps.lcd_overdrive,
+                rustsense_core::FeatureStatus::Unsupported
+            );
         }
         other => panic!("unexpected response: {other:?}"),
     }
 
     // Telemetry populates bounded history
     let _ = state.collect_once().expect("mock telemetry should succeed");
-    match state.handle_request(IpcRequest::GetHistory { max_samples: 10 }, &shutdown, &sampling) {
+    match state.handle_request(
+        IpcRequest::GetHistory { max_samples: 10 },
+        &shutdown,
+        &sampling,
+    ) {
         IpcResponse::History(hist) => assert_eq!(hist.len(), 1),
         other => panic!("unexpected response: {other:?}"),
     }
@@ -51,7 +61,11 @@ fn mock_service_lifecycle_and_safety() {
 
     // Audio mode toggle
     assert!(matches!(
-        state.handle_request(IpcRequest::SetSoundMode(AudioMode::Shooter), &shutdown, &sampling),
+        state.handle_request(
+            IpcRequest::SetSoundMode(AudioMode::Shooter),
+            &shutdown,
+            &sampling
+        ),
         IpcResponse::Ok
     ));
 
@@ -63,4 +77,3 @@ fn mock_service_lifecycle_and_safety() {
     let _ = state.handle_request(IpcRequest::Shutdown, &shutdown, &sampling);
     assert!(shutdown.load(std::sync::atomic::Ordering::SeqCst));
 }
-

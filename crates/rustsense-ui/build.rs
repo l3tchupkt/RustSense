@@ -10,7 +10,9 @@ fn main() {
     }
 
     let Some(rc_exe) = find_rc_exe() else {
-        println!("cargo:warning=rc.exe not found; skipping Windows icon/version resource embedding");
+        println!(
+            "cargo:warning=rc.exe not found; skipping Windows icon/version resource embedding"
+        );
         return;
     };
 
@@ -59,4 +61,3 @@ fn find_rc_exe() -> Option<PathBuf> {
     candidates.sort();
     candidates.pop()
 }
-

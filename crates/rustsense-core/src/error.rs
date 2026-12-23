@@ -31,4 +31,3 @@ pub enum RustSenseError {
     #[error("profile not found: {0}")]
     ProfileNotFound(String),
 }
-

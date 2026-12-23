@@ -83,12 +83,8 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [SettingsCategory; 4] = [
-        Self::Battery,
-        Self::Screen,
-        Self::Keyboard,
-        Self::System,
-    ];
+    pub const ALL: [SettingsCategory; 4] =
+        [Self::Battery, Self::Screen, Self::Keyboard, Self::System];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -109,12 +105,7 @@ pub enum TimeWindow {
 }
 
 impl TimeWindow {
-    pub const ALL: [TimeWindow; 4] = [
-        Self::OneMin,
-        Self::FiveMin,
-        Self::FifteenMin,
-        Self::OneHour,
-    ];
+    pub const ALL: [TimeWindow; 4] = [Self::OneMin, Self::FiveMin, Self::FifteenMin, Self::OneHour];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -163,11 +154,21 @@ pub struct RectF {
 impl RectF {
     #[allow(dead_code)]
     pub fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
-        Self { left, top, right, bottom }
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
 
     pub fn xywh(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self { left: x, top: y, right: x + w, bottom: y + h }
+        Self {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        }
     }
 
     pub fn width(self) -> f32 {
@@ -464,7 +465,10 @@ impl AppState {
         }
         let mut best_gap = 0.0f32;
         let mut insert_at = self.active_curve.points.len();
-        let mut new_pt = FanCurvePoint { temp_c: 60.0, speed_pct: 55 };
+        let mut new_pt = FanCurvePoint {
+            temp_c: 60.0,
+            speed_pct: 55,
+        };
         for (i, w) in self.active_curve.points.windows(2).enumerate() {
             let gap = w[1].temp_c - w[0].temp_c;
             if gap > best_gap {

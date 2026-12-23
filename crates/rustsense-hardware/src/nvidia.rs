@@ -43,4 +43,3 @@ pub fn query_nvidia_gpu() -> Option<GpuTelemetry> {
         is_idle: usage.unwrap_or(0.0) < 1.0,
     })
 }
-

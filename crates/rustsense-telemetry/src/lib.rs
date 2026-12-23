@@ -132,7 +132,10 @@ impl TelemetryHistory {
             let g_temp = snap.gpu.as_ref().and_then(|g| g.temperature_c);
             let g_use = snap.gpu.as_ref().and_then(|g| g.usage_pct);
             let g_pwr = snap.gpu.as_ref().and_then(|g| g.power_watts);
-            let batt = snap.battery.percent.map_or(String::new(), |x| x.to_string());
+            let batt = snap
+                .battery
+                .percent
+                .map_or(String::new(), |x| x.to_string());
             out.push_str(&format!(
                 "{},{},{},{:.1},{},{},{},{:.1},{},{},{},{},{}\n",
                 snap.timestamp_ms,
@@ -179,4 +182,3 @@ mod tests {
         assert_eq!(csv.lines().count(), 5);
     }
 }
-
