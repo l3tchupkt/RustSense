@@ -7,17 +7,22 @@
 use windows::core::{w, Interface};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
     ID2D1SolidColorBrush, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
+
+const LOGO_NAV_BGRA: &[u8] = include_bytes!("../../../resources/logo_32.bgra");
+const LOGO_HERO_BGRA: &[u8] = include_bytes!("../../../resources/logo_256.bgra");
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
@@ -97,6 +102,8 @@ pub struct GfxContext {
     d2d: ID2D1Factory,
     rt: Option<ID2D1HwndRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
+    logo_nav: Option<ID2D1Bitmap>,
+    logo_hero: Option<ID2D1Bitmap>,
     f_brand: IDWriteTextFormat,
     f_title: IDWriteTextFormat,
     f_section: IDWriteTextFormat,
@@ -137,6 +144,8 @@ impl GfxContext {
                 d2d,
                 rt: None,
                 brush: None,
+                logo_nav: None,
+                logo_hero: None,
                 f_brand: mk(14.5, DWRITE_FONT_WEIGHT_BOLD)?,
                 f_title: mk(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 f_section: mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
@@ -182,8 +191,34 @@ impl GfxContext {
             let rt = self.d2d.CreateHwndRenderTarget(&rt_props, &hwnd_props)?;
             let base: ID2D1RenderTarget = rt.cast()?;
             let brush = base.CreateSolidColorBrush(&TEXT_PRIMARY.to_d2d(1.0), None)?;
+            let bmp_props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            let logo_nav = base
+                .CreateBitmap(
+                    D2D_SIZE_U { width: 32, height: 32 },
+                    Some(LOGO_NAV_BGRA.as_ptr() as *const _),
+                    32 * 4,
+                    &bmp_props,
+                )
+                .ok();
+            let logo_hero = base
+                .CreateBitmap(
+                    D2D_SIZE_U { width: 256, height: 256 },
+                    Some(LOGO_HERO_BGRA.as_ptr() as *const _),
+                    256 * 4,
+                    &bmp_props,
+                )
+                .ok();
             self.rt = Some(rt);
             self.brush = Some(brush);
+            self.logo_nav = logo_nav;
+            self.logo_hero = logo_hero;
         }
         Ok(())
     }
@@ -206,6 +241,8 @@ impl GfxContext {
     }
 
     pub fn discard_target(&mut self) {
+        self.logo_hero = None;
+        self.logo_nav = None;
         self.brush = None;
         self.rt = None;
     }
@@ -302,44 +339,24 @@ impl GfxContext {
         }
     }
 
-    /// Draws an independent RustSense geometric emblem (hex frame + stylized `RS` monogram).
-    pub fn draw_rustsense_mark(&self, cx: f32, cy: f32, scale: f32, accent: Rgb) {
-        let p = |x: f32, y: f32| (cx + x * scale, cy + y * scale);
-        let sw = 2.8 * scale.max(0.65);
+    /// Draws the official RustSense logo bitmap cleanly with preserved 1:1 aspect ratio.
+    pub fn draw_official_logo_nav(&self, cx: f32, cy: f32, size: f32) {
+        let (Some(rt), Some(bmp)) = (&self.rt, &self.logo_nav) else { return };
+        let half = size * 0.5;
+        let dst = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
+        unsafe {
+            rt.DrawBitmap(bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
+    }
 
-        // Subtle outer chamfered shield / hexagon frame (distinct from any Nitro 'N')
-        let hex = [
-            p(0.0, -24.0),
-            p(20.0, -12.0),
-            p(20.0, 12.0),
-            p(0.0, 24.0),
-            p(-20.0, 12.0),
-            p(-20.0, -12.0),
-            p(0.0, -24.0),
-        ];
-        self.draw_polyline(&hex, BORDER_STRONG, 1.3 * scale.max(0.7));
-
-        // Left stylized 'R' (crimson spine + orange bowl & leg)
-        let r_top = p(-11.5, -10.5);
-        let r_bot = p(-11.5, 10.5);
-        let r_rt = p(-3.0, -10.5);
-        let r_rm = p(-2.5, -2.0);
-        let r_mid = p(-11.5, -2.0);
-        let r_leg = p(-2.2, 10.5);
-        self.draw_line(r_top.0, r_top.1, r_bot.0, r_bot.1, CRIMSON, sw);
-        self.draw_line(r_top.0, r_top.1, r_rt.0, r_rt.1, accent, sw);
-        self.draw_line(r_rt.0, r_rt.1, r_rm.0, r_rm.1, accent, sw);
-        self.draw_line(r_rm.0, r_rm.1, r_mid.0, r_mid.1, accent, sw);
-        self.draw_line(r_mid.0, r_mid.1, r_leg.0, r_leg.1, CRIMSON, sw);
-
-        // Right stylized 'S' (amber/orange angular S)
-        let s0 = p(11.5, -10.5);
-        let s1 = p(3.0, -10.5);
-        let s2 = p(3.0, -1.0);
-        let s3 = p(11.5, -1.0);
-        let s4 = p(11.5, 10.5);
-        let s5 = p(2.8, 10.5);
-        self.draw_polyline(&[s0, s1, s2, s3, s4, s5], accent, sw);
+    /// Draws the high-resolution official RustSense logo bitmap as the Home central emblem.
+    pub fn draw_official_logo_hero(&self, cx: f32, cy: f32, size: f32) {
+        let (Some(rt), Some(bmp)) = (&self.rt, &self.logo_hero) else { return };
+        let half = size * 0.5;
+        let dst = D2D_RECT_F { left: cx - half, top: cy - half, right: cx + half, bottom: cy + half };
+        unsafe {
+            rt.DrawBitmap(bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
     }
 
     /// Draws a Nitro-style circular/open-arc segmented thermal or clock gauge.

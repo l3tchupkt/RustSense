@@ -40,9 +40,14 @@ pub fn run_health_checkup(info: &SystemInfo, battery_health_pct: Option<f32>, ba
     });
 
     for disk in &info.storage {
+        let status = if disk.health_status.trim().is_empty() {
+            "Unknown".into()
+        } else {
+            disk.health_status.clone()
+        };
         items.push(HealthCheckItem {
             component: format!("Storage ({})", disk.model),
-            status: disk.health_status.clone(),
+            status,
             detail: format!("{:.0} GB {} ({})", disk.size_gb, disk.media_type, disk.firmware),
         });
     }

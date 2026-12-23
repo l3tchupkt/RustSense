@@ -64,8 +64,12 @@ impl ScenarioProfile {
     }
 }
 
+pub const CURRENT_PROFILE_SCHEMA: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileStore {
+    #[serde(default)]
+    pub schema_version: u32,
     pub active: String,
     pub profiles: Vec<ScenarioProfile>,
 }
@@ -73,6 +77,7 @@ pub struct ProfileStore {
 impl Default for ProfileStore {
     fn default() -> Self {
         Self {
+            schema_version: CURRENT_PROFILE_SCHEMA,
             active: "Daily Use".to_string(),
             profiles: ScenarioProfile::presets(),
         }
@@ -89,17 +94,30 @@ impl ProfileStore {
     }
 
     pub fn load(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut store) = serde_json::from_str::<Self>(&raw) else {
+            let bak = path.with_extension("corrupt.bak.json");
+            let _ = std::fs::write(&bak, &raw);
+            return Self::default();
+        };
+        if store.schema_version < CURRENT_PROFILE_SCHEMA {
+            let bak = path.with_extension(format!("v{}.bak.json", store.schema_version));
+            let _ = std::fs::write(&bak, &raw);
+            store.schema_version = CURRENT_PROFILE_SCHEMA;
+            let _ = store.save(path);
         }
+        store
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)?;
+        let mut to_save = self.clone();
+        to_save.schema_version = CURRENT_PROFILE_SCHEMA;
+        let json = serde_json::to_string_pretty(&to_save)?;
         std::fs::write(path, json)?;
         Ok(())
     }
@@ -185,6 +203,26 @@ mod tests {
         let json = serde_json::to_string(&store).unwrap();
         let restored: ProfileStore = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.active, "Gaming");
+    }
+
+    #[test]
+    fn profiles_migrate_v0_with_backup() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustsense_prof_mig_{}",
+            rustsense_core::now_epoch_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiles.json");
+        let legacy = serde_json::json!({
+            "active": "Gaming",
+            "profiles": ScenarioProfile::presets()
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        let loaded = ProfileStore::load(&path);
+        assert_eq!(loaded.schema_version, CURRENT_PROFILE_SCHEMA);
+        assert_eq!(loaded.active, "Gaming");
+        assert!(dir.join("profiles.v0.bak.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

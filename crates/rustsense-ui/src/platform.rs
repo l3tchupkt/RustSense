@@ -63,15 +63,41 @@ pub fn enable_dark_titlebar(hwnd: HWND) {
     }
 }
 
-/// Installs the system tray icon bound to `hwnd`.
+/// Loads the embedded official RustSense icon resource (ID 1) at the requested size.
+pub fn load_app_icon(size_px: i32) -> Option<windows::Win32::UI::WindowsAndMessaging::HICON> {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR};
+    // SAFETY: Loading icon resource ID 1 embedded by build.rs/rustsense.rc from our own module.
+    unsafe {
+        let hinst = GetModuleHandleW(None).ok()?;
+        let handle = LoadImageW(
+            hinst,
+            PCWSTR(1usize as *const u16),
+            IMAGE_ICON,
+            size_px,
+            size_px,
+            LR_DEFAULTCOLOR,
+        )
+        .ok()?;
+        if handle.0.is_null() {
+            None
+        } else {
+            Some(HICON(handle.0))
+        }
+    }
+}
+
+/// Installs the system tray icon bound to `hwnd` using the official RustSense icon.
 pub fn add_tray_icon(hwnd: HWND, tooltip: &str) {
     let mut tip = [0u16; 128];
     for (i, u) in tooltip.encode_utf16().take(127).enumerate() {
         tip[i] = u;
     }
-    // SAFETY: Loading stock application icon and registering notify icon for valid hwnd.
+    // SAFETY: Loading our embedded icon resource (fallback to stock app icon) for valid hwnd.
     unsafe {
-        let icon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        let icon = load_app_icon(32)
+            .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+            .unwrap_or_default();
         let data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -289,21 +315,75 @@ pub fn detect_installed_apps() -> Vec<LocalAppShortcut> {
     apps
 }
 
-pub fn launch_local_app(target: &str, args: &str) {
+pub fn launch_local_app(target: &str, args: &str) -> Result<(), String> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let is_uri = target.starts_with("ms-settings:");
+    if !is_uri && !std::path::Path::new(target).exists() {
+        return Err(format!("Executable not found: {target}"));
+    }
     let t: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
     let a: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: Standard ShellExecuteW launch of user-selected local system utility.
-    unsafe {
-        let _ = ShellExecuteW(
+    // SAFETY: Standard ShellExecuteW launch of verified local system utility.
+    let res = unsafe {
+        ShellExecuteW(
             HWND::default(),
             w!("open"),
             PCWSTR(t.as_ptr()),
             if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) },
             PCWSTR::null(),
             SW_SHOWNORMAL,
-        );
+        )
+    };
+    if (res.0 as isize) <= 32 {
+        Err(format!("Failed to launch utility (code {})", res.0 as isize))
+    } else {
+        Ok(())
+    }
+}
+
+/// Checks GitHub Releases API for the latest published version of RustSense.
+/// Never fabricates results when offline or when no release is published yet.
+pub fn check_latest_release(current_version: &str) -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("curl.exe")
+        .args([
+            "-sS",
+            "-w",
+            "\n%{http_code}",
+            "--max-time",
+            "5",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "-H",
+            "User-Agent: RustSense",
+            "https://api.github.com/repos/l3tchupkt/rustsense/releases/latest",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(out) = out else {
+        return "Update check unavailable".into();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines: Vec<&str> = text.lines().collect();
+    let code = lines.pop().unwrap_or("").trim();
+    if code == "404" {
+        return format!("Up to date (v{current_version})");
+    }
+    if code != "200" {
+        return "Unable to reach release server".into();
+    }
+    let body = lines.join("\n");
+    let tag = body
+        .split("\"tag_name\"")
+        .nth(1)
+        .and_then(|s| s.split('"').nth(1))
+        .map(|s| s.trim().trim_start_matches('v').to_string());
+    match tag {
+        Some(latest) if latest == current_version => format!("Up to date (v{current_version})"),
+        Some(latest) => format!("Update available: v{latest}"),
+        None => format!("Current: v{current_version}"),
     }
 }
 

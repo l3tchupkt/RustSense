@@ -391,8 +391,12 @@ impl AccentTheme {
     }
 }
 
+pub const CURRENT_CONFIG_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default)]
+    pub config_version: u32,
     pub launch_at_startup: bool,
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
@@ -406,6 +410,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
             launch_at_startup: false,
             minimize_to_tray: true,
             start_minimized: false,
@@ -427,19 +432,43 @@ impl AppSettings {
         }
     }
 
+    /// Loads user settings and safely migrates legacy configs with an automatic backup.
     pub fn load() -> Self {
-        match std::fs::read_to_string(Self::default_path()) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => Self::default(),
+        let path = Self::default_path();
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut cfg) = serde_json::from_str::<Self>(&raw) else {
+            // Preserve unreadable config before falling back to safe defaults
+            let bak = path.with_extension("corrupt.bak.json");
+            let _ = std::fs::write(&bak, &raw);
+            return Self::default();
+        };
+        cfg.sampling_interval_ms = cfg.sampling_interval_ms.clamp(500, 10_000);
+        if cfg.config_version < CURRENT_CONFIG_VERSION {
+            let bak = path.with_extension(format!("v{}.bak.json", cfg.config_version));
+            let _ = std::fs::write(&bak, &raw);
+            cfg.config_version = CURRENT_CONFIG_VERSION;
+            let _ = cfg.save_to(path);
         }
+        cfg
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::default_path();
+        self.save_to(&Self::default_path())
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)
+        let mut to_save = self.clone();
+        to_save.config_version = CURRENT_CONFIG_VERSION;
+        let json = serde_json::to_string_pretty(&to_save)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
         std::fs::write(path, json)
     }
@@ -540,5 +569,41 @@ pub fn now_epoch_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_migrate_v0_with_backup() {
+        let dir = std::env::temp_dir().join(format!("rustsense_mig_{}", now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("settings.json");
+        let legacy = r#"{
+            "launch_at_startup": true,
+            "minimize_to_tray": false,
+            "start_minimized": true,
+            "temperature_unit": "Fahrenheit",
+            "sampling_interval_ms": 2000,
+            "compact_mode": false,
+            "accent_theme": "Amber",
+            "log_level": "warn"
+        }"#;
+        std::fs::write(&cfg_path, legacy).unwrap();
+
+        let migrated = AppSettings::load_from(&cfg_path);
+        assert_eq!(migrated.config_version, CURRENT_CONFIG_VERSION);
+        assert!(migrated.launch_at_startup);
+        assert!(!migrated.minimize_to_tray);
+        assert!(migrated.start_minimized);
+        assert_eq!(migrated.temperature_unit, TemperatureUnit::Fahrenheit);
+        assert_eq!(migrated.sampling_interval_ms, 2000);
+        assert_eq!(migrated.accent_theme, AccentTheme::Amber);
+        assert_eq!(migrated.log_level, "warn");
+        assert!(dir.join("settings.v0.bak.json").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

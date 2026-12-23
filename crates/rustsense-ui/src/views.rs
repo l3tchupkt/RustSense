@@ -1,6 +1,6 @@
-//! Native Direct2D + DirectWrite views matching the v0.4.0 Nitro-style layout specification.
+//! Native Direct2D + DirectWrite views for RustSense 1.0.0.
 //!
-//! Independent RustSense branding (`RS` angular mark) with zero Acer logos or trademarks.
+//! Uses the official RustSense logo bitmap assets and clean hardware-backed UI.
 
 use rustsense_core::{
     AccentTheme, AudioMode, FanMode, FeatureStatus, PerformanceMode, SensorValidity,
@@ -79,8 +79,8 @@ fn render_top_nav(gfx: &mut GfxContext, state: &mut AppState, width: f32, acc: R
     gfx.fill_rect(RectF::xywh(0.0, 0.0, width, TOP_BAR_HEIGHT), BG_NAV);
     gfx.draw_line(0.0, TOP_BAR_HEIGHT - 0.5, width, TOP_BAR_HEIGHT - 0.5, BORDER, 1.0);
 
-    // Independent RS angular emblem + compact wordmark
-    gfx.draw_rustsense_mark(22.0, TOP_BAR_HEIGHT * 0.5, 0.42, acc);
+    // Official RustSense logo + compact wordmark
+    gfx.draw_official_logo_nav(22.0, TOP_BAR_HEIGHT * 0.5, 28.0);
     gfx.draw_text(
         "RUSTSENSE",
         RectF::xywh(40.0, 0.0, 92.0, TOP_BAR_HEIGHT),
@@ -389,18 +389,24 @@ fn render_status_bar(gfx: &mut GfxContext, state: &mut AppState, r: RectF) {
     );
 
     let live_lbl = if !state.service_connected {
-        "Offline — click to retry".to_string()
-    } else if state.capabilities.backend_name.is_empty() {
-        "Live".to_string()
+        "Disconnected — click to retry"
+    } else if state.is_mock {
+        "Development simulation mode"
     } else {
-        format!("Live  |  {}", state.capabilities.backend_name)
+        "Connected  •  Hardware monitoring active"
     };
     let st_r = RectF::xywh(r.right - 392.0, r.top, 380.0, r.height());
     gfx.draw_text(
-        &live_lbl,
+        live_lbl,
         st_r,
         FontKind::Tiny,
-        if state.service_connected { GREEN } else { CRIMSON },
+        if !state.service_connected {
+            CRIMSON
+        } else if state.is_mock {
+            AMBER
+        } else {
+            GREEN
+        },
         TextAlign::Right,
     );
     if !state.service_connected {
@@ -536,11 +542,12 @@ fn render_home(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc: Rgb
     gfx.draw_text(mode_lbl, mode_r, FontKind::Title, TEXT_PRIMARY, TextAlign::Center);
     push_hit(state, mode_r, UiAction::SelectTab(Tab::Scenario));
 
-    // Center geometric RS mark + subtle hardware tag
+    // Center official RustSense emblem + subtle hardware model tag
     let emblem_cy = body.top + body.height() * 0.52;
-    gfx.draw_rustsense_mark(mid_x, emblem_cy, 3.1, acc);
+    let emblem_sz = (center_w * 0.88).clamp(132.0, 256.0);
+    gfx.draw_official_logo_hero(mid_x, emblem_cy, emblem_sz);
     let model = if state.system_info.model.is_empty() {
-        "Nitro Hardware Utility"
+        "Hardware information unavailable"
     } else {
         state.system_info.model.as_str()
     };
@@ -1364,8 +1371,21 @@ fn render_checkup(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc: 
     // 1. Battery
     let bt = RectF::xywh(x, grid_y, left_w, row_h);
     gfx.draw_nitro_panel(bt, BG_PANEL, BORDER, true);
+    let batt_health_pct = state.latest.as_ref().and_then(|s| s.battery.health_percent());
+    let batt_status_lbl = match batt_health_pct {
+        Some(h) if h >= 80.0 => "Good",
+        Some(h) if h >= 60.0 => "Fair",
+        Some(_) => "Wear Detected",
+        None => {
+            if state.latest.as_ref().is_some_and(|s| s.battery.present) {
+                "Present"
+            } else {
+                "Unavailable"
+            }
+        }
+    };
     let batt_checked = state.last_check_battery.clone();
-    draw_checkup_header(gfx, state, bt, "Battery", "Good", batt_checked.as_deref(), "battery", acc);
+    draw_checkup_header(gfx, state, bt, "Battery", batt_status_lbl, batt_checked.as_deref(), "battery", acc);
     let b_pct = state.latest.as_ref().and_then(|s| s.battery.percent).unwrap_or(0);
     let b_cyc = state.latest.as_ref().and_then(|s| s.battery.cycle_count).map(|c| c.to_string()).unwrap_or_else(|| "N/A".into());
     let b_full = state.latest.as_ref().and_then(|s| s.battery.full_charge_capacity_mwh).map(|m| format!("{m} mWh")).unwrap_or_else(|| "N/A".into());
@@ -1391,9 +1411,14 @@ fn render_checkup(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc: 
         .storage
         .first()
         .map(|d| {
-            if d.health_status.is_empty() { "Healthy".into() } else { d.health_status.clone() }
+            let s = d.health_status.trim();
+            if s.is_empty() || s.eq_ignore_ascii_case("unknown") {
+                "Capacity OK".into()
+            } else {
+                s.to_string()
+            }
         })
-        .unwrap_or_else(|| "Healthy".into());
+        .unwrap_or_else(|| "Capacity Only".into());
     let stor_checked = state.last_check_storage.clone();
     draw_checkup_header(gfx, state, st_r, &drv_model, &drv_health, stor_checked.as_deref(), "storage", acc);
     let (used_frac, cap_txt) = if let Some((free_gb, total_gb)) = state.system_drive_space {
@@ -1406,16 +1431,20 @@ fn render_checkup(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc: 
         .system_info
         .storage
         .first()
-        .map(|d| format!("{}  •  FW {}", d.interface_type, d.firmware))
-        .unwrap_or_else(|| "Local NTFS volume".into());
+        .map(|d| {
+            let smart_note = if d.health_status.trim().is_empty() { "SMART unavailable" } else { d.health_status.as_str() };
+            format!("{}  •  FW {}  •  {}", d.interface_type, d.firmware, smart_note)
+        })
+        .unwrap_or_else(|| "SMART diagnostics unavailable".into());
     draw_progress_bar(gfx, mx, st_r.top + 32.0, mw, "C:\\", used_frac, &cap_txt, acc);
     draw_kv_mini(gfx, mx, st_r.top + 72.0, mw, "Interface", &drv_meta, TEXT_SECONDARY);
 
     // 3. RAM
     let rm = RectF::xywh(x, grid_y + (row_h + gap) * 2.0, left_w, row_h);
     gfx.draw_nitro_panel(rm, BG_PANEL, BORDER, true);
+    let ram_status_lbl = if state.latest.is_some() { "OK" } else { "Unavailable" };
     let ram_checked = state.last_check_ram.clone();
-    draw_checkup_header(gfx, state, rm, "RAM", "Good", ram_checked.as_deref(), "ram", acc);
+    draw_checkup_header(gfx, state, rm, "RAM", ram_status_lbl, ram_checked.as_deref(), "ram", acc);
     let ram_pct = state.latest.as_ref().map(|s| s.ram_usage_pct).unwrap_or(0.0);
     let ram_used = state.latest.as_ref().map(|s| s.ram_used_mb / 1024.0).unwrap_or(0.0);
     let ram_tot = state.latest.as_ref().map(|s| s.ram_total_mb / 1024.0).unwrap_or(0.0);
@@ -1610,7 +1639,11 @@ fn render_monitoring(gfx: &mut GfxContext, state: &mut AppState, body: RectF, ac
 
     let s_chart = RectF::xywh(sp.left + 14.0, sp.top + 34.0, right_w - 94.0, 98.0);
     draw_thin_chart_bg(gfx, s_chart);
-    gfx.draw_series_points(s_chart, &hist, 25.0, 100.0, CRIMSON, 1.8, |p| p.sys_temp_c);
+    if hist.len() >= 2 {
+        gfx.draw_series_points(s_chart, &hist, 25.0, 100.0, CRIMSON, 1.8, |p| p.sys_temp_c);
+    } else {
+        gfx.draw_text("Waiting for telemetry samples...", s_chart, FontKind::Tiny, TEXT_MUTED, TextAlign::Center);
+    }
     let (smin, smax) = min_max(&hist, |p| p.sys_temp_c);
     gfx.draw_text(
         &format!("Min : {smin}  Max : {smax}"),
@@ -1705,8 +1738,12 @@ fn draw_mon_device_panel<FT, FU>(
 
     let chart = RectF::xywh(pr.left + 14.0, pr.top + 46.0, pr.width() - 94.0, (pr.height() - 110.0).max(56.0));
     draw_thin_chart_bg(gfx, chart);
-    gfx.draw_series_points(chart, hist, 25.0, 100.0, CRIMSON, 1.7, &ext_t);
-    gfx.draw_series_points(chart, hist, 0.0, 100.0, AMBER, 1.4, ext_u);
+    if hist.len() >= 2 {
+        gfx.draw_series_points(chart, hist, 25.0, 100.0, CRIMSON, 1.7, &ext_t);
+        gfx.draw_series_points(chart, hist, 0.0, 100.0, AMBER, 1.4, ext_u);
+    } else {
+        gfx.draw_text("Waiting for telemetry samples...", chart, FontKind::Tiny, TEXT_MUTED, TextAlign::Center);
+    }
     if is_primary {
         state.monitoring_chart_bounds = Some(chart);
     }
@@ -1743,7 +1780,7 @@ fn render_apps(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc: Rgb
     let w = body.width() - pad * 2.0;
     gfx.draw_text("Installed Utilities", RectF::xywh(x, body.top + 14.0, 320.0, 22.0), FontKind::Title, TEXT_PRIMARY, TextAlign::Left);
     gfx.draw_text(
-        "Only locally installed hardware and Windows utilities are listed — zero placeholder integrations.",
+        "Locally installed hardware and Windows utilities.",
         RectF::xywh(x, body.top + 38.0, w, 18.0),
         FontKind::Small,
         TEXT_SECONDARY,
@@ -1791,7 +1828,7 @@ fn render_compact(gfx: &mut GfxContext, state: &mut AppState, width: f32, height
     let acc = accent(state);
     gfx.fill_rect(RectF::xywh(0.0, 0.0, width, 38.0), BG_NAV);
     gfx.draw_line(0.0, 37.5, width, 37.5, BORDER, 1.0);
-    gfx.draw_rustsense_mark(20.0, 19.0, 0.36, acc);
+    gfx.draw_official_logo_nav(20.0, 19.0, 24.0);
     gfx.draw_text("RUSTSENSE", RectF::xywh(38.0, 0.0, 120.0, 38.0), FontKind::Brand, TEXT_PRIMARY, TextAlign::Left);
     let full_b = RectF::xywh(width - 80.0, 7.0, 68.0, 24.0);
     draw_button(gfx, state, full_b, "Full View", false, acc);

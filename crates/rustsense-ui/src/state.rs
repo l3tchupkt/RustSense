@@ -334,7 +334,7 @@ impl AppState {
             last_check_storage: None,
             last_check_ram: None,
             system_drive_space: volume_space_gb("C:\\"),
-            update_status: "No items to update".to_string(),
+            update_status: format!("Current: v{}", env!("CARGO_PKG_VERSION")),
             installed_apps: detect_installed_apps(),
             status_message: "Connecting to RustSense service...".to_string(),
             error_message: None,

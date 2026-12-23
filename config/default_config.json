@@ -1,4 +1,5 @@
 {
+  "schema_version": 1,
   "sampling": {
     "active_interval_ms": 1000,
     "idle_interval_ms": 2500,

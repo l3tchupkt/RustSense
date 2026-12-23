@@ -12,12 +12,16 @@ fn main() {
         )
         .init();
 
-    let use_mock = std::env::args().any(|a| a == "--mock");
+    let mock_requested = std::env::args().any(|a| a == "--mock");
+    let use_mock = cfg!(debug_assertions) && mock_requested;
+    if mock_requested && !cfg!(debug_assertions) {
+        tracing::warn!("Ignoring --mock flag in production release build; starting live mode");
+    }
     let state = Arc::new(Mutex::new(if use_mock {
-        tracing::info!("Starting RustSense Service in MOCK mode");
+        tracing::info!("Starting RustSense Service in development mock mode");
         ServiceState::new_mock()
     } else {
-        tracing::info!("Starting RustSense Service (live hardware mode)");
+        tracing::info!("Starting RustSense Service v{}", env!("CARGO_PKG_VERSION"));
         ServiceState::new_live()
     }));
 

@@ -24,20 +24,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SetWindowPos, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, IDC_ARROW, MINMAXINFO, MSG, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_RBUTTONUP, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetWindowPos,
+    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    MINMAXINFO, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SIZE,
+    WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::gfx::GfxContext;
 use crate::ipc_worker::{IpcWorker, ServiceCommand};
 use crate::platform::{
-    add_tray_icon, enable_dark_titlebar, enable_per_monitor_dpi, launch_local_app,
-    remove_tray_icon, set_launch_at_startup, show_tray_menu, volume_space_gb, window_dpi_scale,
-    TRAY_CMD_AUTO_FAN, TRAY_CMD_EXIT, TRAY_CMD_PROFILE_GAMING, TRAY_CMD_PROFILE_QUIET,
-    TRAY_CMD_SHOW, WM_APP_STATE_UPDATED, WM_APP_TRAYICON,
+    add_tray_icon, check_latest_release, enable_dark_titlebar, enable_per_monitor_dpi,
+    launch_local_app, load_app_icon, notify_hwnd, remove_tray_icon, set_launch_at_startup,
+    show_tray_menu, volume_space_gb, window_dpi_scale, TRAY_CMD_AUTO_FAN, TRAY_CMD_EXIT,
+    TRAY_CMD_PROFILE_GAMING, TRAY_CMD_PROFILE_QUIET, TRAY_CMD_SHOW, WM_APP_STATE_UPDATED,
+    WM_APP_TRAYICON,
 };
 use crate::state::{
     AppState, CurveEditState, DragTarget, ScenarioSubTab, Tab, UiAction, COMPACT_HEIGHT,
@@ -65,7 +67,11 @@ fn main() {
         )
         .init();
 
-    let use_mock = std::env::args().any(|a| a == "--mock");
+    let mock_requested = std::env::args().any(|a| a == "--mock");
+    let use_mock = cfg!(debug_assertions) && mock_requested;
+    if mock_requested && !cfg!(debug_assertions) {
+        tracing::warn!("Ignoring --mock flag in production release build");
+    }
     let start_minimized =
         settings.start_minimized || std::env::args().any(|a| a == "--minimized");
 
@@ -94,10 +100,13 @@ fn main() {
     // SAFETY: Standard Win32 window class registration, creation, and message loop.
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let big_icon = load_app_icon(48);
+        let small_icon = load_app_icon(16);
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinst.into(),
+            hIcon: big_icon.unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: class_name,
             ..Default::default()
@@ -130,6 +139,12 @@ fn main() {
             return;
         };
 
+        if let Some(icon) = big_icon {
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+        }
+        if let Some(icon) = small_icon {
+            let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
+        }
         enable_dark_titlebar(hwnd);
         let scale = window_dpi_scale(hwnd);
         let mut wr_dpi = RECT {
@@ -934,17 +949,38 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
         }
         UiAction::CheckUpdate => {
             if let Ok(mut st) = rt.state.lock() {
-                let ts = st.stamp_now();
-                st.update_status = format!("Local build v{} ({ts})", env!("CARGO_PKG_VERSION"));
-                st.status_message = "No remote update feed configured (local-only mode)".into();
+                st.update_status = "Checking releases...".into();
+                st.status_message = "Checking GitHub for RustSense updates...".into();
             }
+            let st_arc = Arc::clone(&rt.state);
+            let hwnd_raw = hwnd.0 as isize;
+            let _ = std::thread::Builder::new()
+                .name("rustsense-update".into())
+                .spawn(move || {
+                    let result = check_latest_release(env!("CARGO_PKG_VERSION"));
+                    if let Ok(mut st) = st_arc.lock() {
+                        st.status_message = result.clone();
+                        st.update_status = result;
+                    }
+                    notify_hwnd(hwnd_raw);
+                });
         }
         UiAction::LaunchLocalApp(idx) => {
             let app = rt.state.lock().ok().and_then(|st| st.installed_apps.get(idx).cloned());
             if let Some(a) = app {
-                launch_local_app(&a.target, &a.args);
-                if let Ok(mut st) = rt.state.lock() {
-                    st.status_message = format!("Launched {}", a.label);
+                match launch_local_app(&a.target, &a.args) {
+                    Ok(()) => {
+                        if let Ok(mut st) = rt.state.lock() {
+                            st.status_message = format!("Launched {}", a.label);
+                            st.error_message = None;
+                        }
+                    }
+                    Err(e) => {
+                        if let Ok(mut st) = rt.state.lock() {
+                            st.status_message = format!("Could not launch {}", a.label);
+                            st.error_message = Some(e);
+                        }
+                    }
                 }
             }
         }
