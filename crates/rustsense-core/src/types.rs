@@ -494,8 +494,7 @@ impl AppSettings {
         }
         let mut to_save = self.clone();
         to_save.config_version = CURRENT_CONFIG_VERSION;
-        let json = serde_json::to_string_pretty(&to_save)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let json = serde_json::to_string_pretty(&to_save).map_err(std::io::Error::other)?;
         std::fs::write(path, json)
     }
 }

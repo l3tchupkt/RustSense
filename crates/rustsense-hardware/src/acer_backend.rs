@@ -73,7 +73,7 @@ impl AcerServiceBackend {
     fn poll_gpu_throttled(&mut self) -> Option<GpuTelemetry> {
         let should_poll = self
             .last_gpu_poll
-            .map_or(true, |t| t.elapsed() >= Duration::from_millis(1500));
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500));
         if should_poll && !self.gpu_poll_in_flight.swap(true, Ordering::AcqRel) {
             self.last_gpu_poll = Some(Instant::now());
             let slot = Arc::clone(&self.cached_gpu);
@@ -410,7 +410,7 @@ impl HardwareBackend for NativeWindowsBackend {
         let (ram_pct, used_mb, total_mb) = read_memory_status();
         let should_poll = self
             .last_gpu_poll
-            .map_or(true, |t| t.elapsed() >= Duration::from_millis(1500));
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500));
         if should_poll {
             self.cached_gpu = query_nvidia_gpu();
             self.last_gpu_poll = Some(Instant::now());

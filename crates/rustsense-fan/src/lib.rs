@@ -255,12 +255,10 @@ impl FanController {
     ) -> Option<FanControlState> {
         let cpu_hot = cpu_temp_c.is_some_and(|t| t >= self.safety.cpu_emergency_temp_c);
         let gpu_hot = gpu_temp_c.is_some_and(|t| t >= self.safety.gpu_emergency_temp_c);
-        let cpu_cool = cpu_temp_c.map_or(true, |t| {
-            t <= self.safety.cpu_emergency_temp_c - self.safety.hysteresis_c - 2.0
-        });
-        let gpu_cool = gpu_temp_c.map_or(true, |t| {
-            t <= self.safety.gpu_emergency_temp_c - self.safety.hysteresis_c - 2.0
-        });
+        let cpu_cool = cpu_temp_c
+            .is_none_or(|t| t <= self.safety.cpu_emergency_temp_c - self.safety.hysteresis_c - 2.0);
+        let gpu_cool = gpu_temp_c
+            .is_none_or(|t| t <= self.safety.gpu_emergency_temp_c - self.safety.hysteresis_c - 2.0);
 
         if (cpu_hot || gpu_hot) && !self.emergency_active {
             self.emergency_active = true;
@@ -296,9 +294,9 @@ impl FanController {
 
         let mut changed = false;
         if let Some(cpu_t) = cpu_temp_c {
-            let need_update = self.last_cpu_eval_temp.map_or(true, |prev| {
-                (cpu_t - prev).abs() >= self.safety.hysteresis_c
-            });
+            let need_update = self
+                .last_cpu_eval_temp
+                .is_none_or(|prev| (cpu_t - prev).abs() >= self.safety.hysteresis_c);
             if need_update {
                 self.last_cpu_eval_temp = Some(cpu_t);
                 let spd =
@@ -314,9 +312,9 @@ impl FanController {
             }
         }
         if let Some(gpu_t) = gpu_temp_c {
-            let need_update = self.last_gpu_eval_temp.map_or(true, |prev| {
-                (gpu_t - prev).abs() >= self.safety.hysteresis_c
-            });
+            let need_update = self
+                .last_gpu_eval_temp
+                .is_none_or(|prev| (gpu_t - prev).abs() >= self.safety.hysteresis_c);
             if need_update {
                 self.last_gpu_eval_temp = Some(gpu_t);
                 let spd =

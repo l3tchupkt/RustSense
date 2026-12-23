@@ -614,7 +614,7 @@ impl GfxContext {
         let span_y = (max_y - min_y).max(1.0);
         let max_px = (inner.width().max(32.0) as usize).min(600);
         let stride = (points.len() / max_px).max(1);
-        let count = (points.len() + stride - 1) / stride;
+        let count = points.len().div_ceil(stride);
         let step_x = inner.width() / count.saturating_sub(1).max(1) as f32;
 
         self.pts_scratch.clear();
