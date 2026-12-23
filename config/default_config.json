@@ -1,0 +1,27 @@
+{
+  "sampling": {
+    "active_interval_ms": 1000,
+    "idle_interval_ms": 2500,
+    "battery_saver_interval_ms": 5000,
+    "history_capacity": 300
+  },
+  "fan_safety": {
+    "min_custom_percent": 30,
+    "max_custom_percent": 100,
+    "cpu_emergency_temp_c": 92.0,
+    "gpu_emergency_temp_c": 86.0,
+    "hysteresis_c": 3.0,
+    "restore_auto_on_exit": true
+  },
+  "display": {
+    "power_saver_auto_refresh": true,
+    "ac_refresh_hz": 165,
+    "battery_refresh_hz": 60
+  },
+  "ui": {
+    "temperature_unit": "Celsius",
+    "start_minimized": false,
+    "accent_hex": "#E62E2D"
+  }
+}
+

@@ -1,0 +1,358 @@
+use serde::{Deserialize, Serialize};
+
+/// Operating / performance profiles matching NitroSense enums where supported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PerformanceMode {
+    Quiet = 0,
+    Balanced = 1,
+    Performance = 4,
+    Turbo = 5,
+    Eco = 6,
+}
+
+impl PerformanceMode {
+    pub const ALL: [PerformanceMode; 5] = [
+        Self::Quiet,
+        Self::Eco,
+        Self::Balanced,
+        Self::Performance,
+        Self::Turbo,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Quiet => "Quiet",
+            Self::Balanced => "Balanced",
+            Self::Performance => "Performance",
+            Self::Turbo => "Turbo",
+            Self::Eco => "Eco",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Quiet => "Low noise and conservative thermal limits",
+            Self::Balanced => "Everyday balance of acoustics and speed",
+            Self::Performance => "Sustained high clocks for heavy workloads",
+            Self::Turbo => "Maximum cooling and power delivery on AC",
+            Self::Eco => "Extended battery life with reduced power draw",
+        }
+    }
+
+    pub fn from_acer_code(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Quiet),
+            1 => Some(Self::Balanced),
+            4 => Some(Self::Performance),
+            5 => Some(Self::Turbo),
+            6 => Some(Self::Eco),
+            _ => None,
+        }
+    }
+}
+
+/// Fan control modes matching AcerGamingFunction / NitroSense `FAN_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FanMode {
+    #[default]
+    Auto = 0,
+    Max = 1,
+    Custom = 2,
+}
+
+impl FanMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Max => "Max",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomFanTarget {
+    pub fan_name: String,
+    pub fan_index: u32,
+    pub auto: bool,
+    pub speed_pct: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FanControlState {
+    pub mode: FanMode,
+    pub targets: Vec<CustomFanTarget>,
+    pub emergency_override_active: bool,
+}
+
+impl Default for FanControlState {
+    fn default() -> Self {
+        Self {
+            mode: FanMode::Auto,
+            targets: vec![
+                CustomFanTarget {
+                    fan_name: "CPU".to_string(),
+                    fan_index: 0,
+                    auto: true,
+                    speed_pct: 50,
+                },
+                CustomFanTarget {
+                    fan_name: "GPU".to_string(),
+                    fan_index: 0,
+                    auto: true,
+                    speed_pct: 50,
+                },
+            ],
+            emergency_override_active: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FanCurvePoint {
+    pub temp_c: f32,
+    pub speed_pct: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FanCurve {
+    pub name: String,
+    pub points: Vec<FanCurvePoint>,
+}
+
+/// DTS audio presets matching verified NitroSense `DTS_SOUND_MODE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AudioMode {
+    Music = 0,
+    Movie = 1,
+    Voice = 2,
+    Strategy = 3,
+    Rpg = 4,
+    Shooter = 5,
+    Custom = 6,
+    #[default]
+    Automatic = 10,
+}
+
+impl AudioMode {
+    pub const ALL: [AudioMode; 8] = [
+        Self::Automatic,
+        Self::Music,
+        Self::Movie,
+        Self::Voice,
+        Self::Strategy,
+        Self::Rpg,
+        Self::Shooter,
+        Self::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Music => "Music",
+            Self::Movie => "Movie",
+            Self::Voice => "Voice",
+            Self::Strategy => "Strategy",
+            Self::Rpg => "RPG",
+            Self::Shooter => "Shooter",
+            Self::Custom => "Custom",
+            Self::Automatic => "Automatic",
+        }
+    }
+
+    pub fn from_code(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Music),
+            1 => Some(Self::Movie),
+            2 => Some(Self::Voice),
+            3 => Some(Self::Strategy),
+            4 => Some(Self::Rpg),
+            5 => Some(Self::Shooter),
+            6 => Some(Self::Custom),
+            10 => Some(Self::Automatic),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TemperatureUnit {
+    #[default]
+    Celsius,
+    Fahrenheit,
+}
+
+impl TemperatureUnit {
+    pub fn format(self, temp_c: f32) -> String {
+        match self {
+            Self::Celsius => format!("{temp_c:.0}°C"),
+            Self::Fahrenheit => format!("{:.0}°F", temp_c * 9.0 / 5.0 + 32.0),
+        }
+    }
+
+    pub fn convert(self, temp_c: f32) -> f32 {
+        match self {
+            Self::Celsius => temp_c,
+            Self::Fahrenheit => temp_c * 9.0 / 5.0 + 32.0,
+        }
+    }
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Celsius => "°C",
+            Self::Fahrenheit => "°F",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DeviceToggles {
+    pub backlight_30s: Option<bool>,
+    pub sticky_key: Option<bool>,
+    pub win_key_enabled: Option<bool>,
+    pub battery_boost: Option<bool>,
+    pub display_power_saver: Option<bool>,
+    pub sound_mode: Option<AudioMode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BatterySnapshot {
+    pub present: bool,
+    pub percent: Option<u8>,
+    pub ac_online: bool,
+    pub charging: bool,
+    pub full_charge_capacity_mwh: Option<u32>,
+    pub design_capacity_mwh: Option<u32>,
+    pub remaining_capacity_mwh: Option<u32>,
+    pub voltage_mv: Option<u32>,
+    pub cycle_count: Option<u32>,
+    pub charge_rate_mw: Option<i32>,
+}
+
+impl BatterySnapshot {
+    pub fn health_percent(&self) -> Option<f32> {
+        match (self.full_charge_capacity_mwh, self.design_capacity_mwh) {
+            (Some(full), Some(design)) if design > 0 => {
+                Some(((full as f32 / design as f32) * 100.0).min(100.0))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GpuTelemetry {
+    pub name: String,
+    pub driver_version: Option<String>,
+    pub temperature_c: Option<f32>,
+    pub usage_pct: Option<f32>,
+    pub clock_mhz: Option<u32>,
+    pub max_clock_mhz: Option<u32>,
+    pub mem_clock_mhz: Option<u32>,
+    pub vram_used_mb: Option<u32>,
+    pub vram_total_mb: Option<u32>,
+    pub power_watts: Option<f32>,
+    pub is_idle: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TelemetrySnapshot {
+    /// Unix timestamp in milliseconds.
+    pub timestamp_ms: u64,
+    pub cpu_temp_c: Option<f32>,
+    pub sys_temp_c: Option<f32>,
+    pub cpu_usage_pct: f32,
+    pub cpu_freq_mhz: Option<f32>,
+    pub cpu_max_freq_mhz: Option<f32>,
+    pub cpu_core_freqs_mhz: Vec<f32>,
+    pub cpu_fan_rpm: Option<u32>,
+    pub gpu_fan_rpm: Option<u32>,
+    pub sys_fan_rpm: Option<u32>,
+    pub ram_usage_pct: f32,
+    pub ram_used_mb: f32,
+    pub ram_total_mb: f32,
+    pub ram_freq_mhz: Option<f32>,
+    pub gpu: Option<GpuTelemetry>,
+    pub battery: BatterySnapshot,
+    pub wifi_down_kbps: f32,
+    pub wifi_up_kbps: f32,
+    pub eth_down_kbps: f32,
+    pub eth_up_kbps: f32,
+    pub total_power_watts: Option<f32>,
+    pub active_refresh_hz: Option<u32>,
+    pub source_tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StorageDeviceInfo {
+    pub model: String,
+    pub media_type: String,
+    pub interface_type: String,
+    pub size_gb: f64,
+    pub health_status: String,
+    pub firmware: String,
+    pub temperature_c: Option<f32>,
+    pub wear_pct: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct MemoryStickInfo {
+    pub manufacturer: String,
+    pub part_number: String,
+    pub capacity_gb: f64,
+    pub speed_mhz: u32,
+    pub locator: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GpuInfo {
+    pub name: String,
+    pub vendor: String,
+    pub driver_version: String,
+    pub pnp_id: String,
+    pub vram_mb: Option<u32>,
+    pub is_discrete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SystemInfo {
+    pub manufacturer: String,
+    pub model: String,
+    pub motherboard_vendor: String,
+    pub motherboard_product: String,
+    pub motherboard_version: String,
+    pub bios_vendor: String,
+    pub bios_version: String,
+    pub bios_date: String,
+    pub os_caption: String,
+    pub os_version: String,
+    pub os_build: String,
+    pub cpu_name: String,
+    pub cpu_cores: u32,
+    pub cpu_threads: u32,
+    pub cpu_base_mhz: u32,
+    pub cpu_max_mhz: u32,
+    pub gpus: Vec<GpuInfo>,
+    pub memory: Vec<MemoryStickInfo>,
+    pub total_memory_gb: f64,
+    pub storage: Vec<StorageDeviceInfo>,
+    pub active_power_plan: String,
+    pub display_resolution: String,
+    pub display_refresh_hz: Option<u32>,
+    pub display_max_refresh_hz: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PowerPlanInfo {
+    pub guid: String,
+    pub name: String,
+    pub active: bool,
+}
+
+/// Returns current UNIX epoch time in milliseconds without external crates.
+pub fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+

@@ -1,0 +1,13 @@
+[package]
+name = "rustsense-power"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+rustsense-core.workspace = true
+rustsense-hardware.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+

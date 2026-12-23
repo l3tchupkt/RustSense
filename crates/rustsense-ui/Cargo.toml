@@ -1,0 +1,25 @@
+[package]
+name = "rustsense-ui"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rustsense"
+path = "src/main.rs"
+
+[dependencies]
+rustsense-core.workspace = true
+rustsense-hardware.workspace = true
+rustsense-telemetry.workspace = true
+rustsense-fan.workspace = true
+rustsense-power.workspace = true
+rustsense-profiles.workspace = true
+rustsense-monitor.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_plot.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+

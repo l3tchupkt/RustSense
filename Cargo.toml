@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rustsense-core",
+    "crates/rustsense-hardware",
+    "crates/rustsense-telemetry",
+    "crates/rustsense-fan",
+    "crates/rustsense-power",
+    "crates/rustsense-profiles",
+    "crates/rustsense-monitor",
+    "crates/rustsense-service",
+    "crates/rustsense-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["l3tchupkt"]
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_Graphics_Gdi",
+] }
+eframe = { version = "0.31", default-features = true, features = ["glow"] }
+egui = "0.31"
+egui_plot = "0.31"
+
+rustsense-core = { path = "crates/rustsense-core" }
+rustsense-hardware = { path = "crates/rustsense-hardware" }
+rustsense-telemetry = { path = "crates/rustsense-telemetry" }
+rustsense-fan = { path = "crates/rustsense-fan" }
+rustsense-power = { path = "crates/rustsense-power" }
+rustsense-profiles = { path = "crates/rustsense-profiles" }
+rustsense-monitor = { path = "crates/rustsense-monitor" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
