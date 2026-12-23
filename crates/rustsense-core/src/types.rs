@@ -391,7 +391,15 @@ impl AccentTheme {
     }
 }
 
-pub const CURRENT_CONFIG_VERSION: u32 = 1;
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_splash_ms() -> u32 {
+    900
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -400,6 +408,16 @@ pub struct AppSettings {
     pub launch_at_startup: bool,
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
+    #[serde(default = "default_true")]
+    pub auto_start_service: bool,
+    #[serde(default = "default_true")]
+    pub startup_splash_enabled: bool,
+    #[serde(default = "default_splash_ms")]
+    pub startup_splash_ms: u32,
+    #[serde(default = "default_true")]
+    pub restore_monitoring_state: bool,
+    #[serde(default)]
+    pub last_active_tab: u8,
     pub temperature_unit: TemperatureUnit,
     pub sampling_interval_ms: u64,
     pub compact_mode: bool,
@@ -414,6 +432,11 @@ impl Default for AppSettings {
             launch_at_startup: false,
             minimize_to_tray: true,
             start_minimized: false,
+            auto_start_service: true,
+            startup_splash_enabled: true,
+            startup_splash_ms: default_splash_ms(),
+            restore_monitoring_state: true,
+            last_active_tab: 0,
             temperature_unit: TemperatureUnit::Celsius,
             sampling_interval_ms: 1000,
             compact_mode: false,
@@ -449,6 +472,7 @@ impl AppSettings {
             return Self::default();
         };
         cfg.sampling_interval_ms = cfg.sampling_interval_ms.clamp(500, 10_000);
+        cfg.startup_splash_ms = cfg.startup_splash_ms.clamp(300, 3000);
         if cfg.config_version < CURRENT_CONFIG_VERSION {
             let bak = path.with_extension(format!("v{}.bak.json", cfg.config_version));
             let _ = std::fs::write(&bak, &raw);
@@ -601,7 +625,37 @@ mod tests {
         assert_eq!(migrated.sampling_interval_ms, 2000);
         assert_eq!(migrated.accent_theme, AccentTheme::Amber);
         assert_eq!(migrated.log_level, "warn");
+        assert!(migrated.auto_start_service);
+        assert!(migrated.startup_splash_enabled);
+        assert_eq!(migrated.startup_splash_ms, 900);
         assert!(dir.join("settings.v0.bak.json").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_migrate_v1_to_v2_with_backup() {
+        let dir = std::env::temp_dir().join(format!("rustsense_mig12_{}", now_epoch_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("settings.json");
+        let v1 = r#"{
+            "config_version": 1,
+            "launch_at_startup": false,
+            "minimize_to_tray": true,
+            "start_minimized": false,
+            "temperature_unit": "Celsius",
+            "sampling_interval_ms": 1000,
+            "compact_mode": false,
+            "accent_theme": "Crimson",
+            "log_level": "info"
+        }"#;
+        std::fs::write(&cfg_path, v1).unwrap();
+
+        let migrated = AppSettings::load_from(&cfg_path);
+        assert_eq!(migrated.config_version, 2);
+        assert!(migrated.auto_start_service);
+        assert!(migrated.restore_monitoring_state);
+        assert!(dir.join("settings.v1.bak.json").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -4,6 +4,30 @@ All notable changes to RustSense are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-23
+
+### Added
+- **System Boot Effect** panel inside `Personal Settings → System` cleanly separating:
+  - **BIOS / UEFI Boot Logo:** Explicitly marked `Firmware Managed — Not Exposed` (no undocumented EC/firmware writes).
+  - **Windows Startup Management:** Per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` registration, live registration query (`is_launch_at_startup_enabled`), removal, `--minimized` support, and no admin rights required.
+  - **Single-Instance Protection:** Named mutex (`Local\RustSense_SingleInstance_v1`) focuses the existing window and prevents duplicate instances.
+  - **Auto-start Monitoring Service & View Restore:** User-configurable toggles preserved across upgrades.
+  - **RustSense Startup Splash:** Displays the official RustSense logo during application launch (app-level `WM_TIMER`), with enable/disable toggle and configurable duration (`500 ms` / `900 ms` / `1500 ms` / `2000 ms`).
+- **System Information** compact 2×2 grid inside `Personal Settings → System` (`Windows` build, `Application` version, `Startup` registration state, `Service` status).
+- `AppSettings` schema `v2` migration with automatic `.v1.bak.json` backup and unit test (`settings_migrate_v1_to_v2_with_backup`).
+- `docs/RELEASE_NOTES_1.1.0.md`.
+
+### Removed
+- Completely removed the `Apps` navigation tab, `Installed Utilities` page, `App Shortcut` right-sidebar card, and unused launcher code (`LocalAppShortcut`, `detect_installed_apps`, `launch_local_app`, `docs/screenshots/apps.png`).
+- Top navigation is now **`Home | Scenario | Personal Settings | Checkup | Monitoring`**.
+- Right sidebar is now cleanly balanced with three cards: **`Scenario Profile`**, **`Monitoring`**, and **`Live Update`**.
+
+### Changed & Optimized
+- Asynchronous non-blocking `nvidia-smi` GPU polling in `rustsense-hardware` (`acer_backend.rs`) so `ServiceState`'s mutex is never held across an external subprocess call.
+- Named telemetry loop thread (`rustsense-telemetry`) and skipped dynamic invalidations while startup splash is active.
+- Bumped workspace, crates, and Windows PE metadata to `1.1.0` (`1.1.0.0`).
+- Reduced UI idle 5s CPU from `0.250 s` (1.0.0) to `0.031 s` (1.1.0) and combined idle working set to `42.18 MB` (UI `35.06 MB`, Service `7.12 MB`, `14` UI threads).
+
 ## [1.0.0] - 2026-12-23
 
 ### Added
@@ -42,3 +66,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [0.1.0] - 2026-12-23
 - Phase 1 reverse engineering of Acer NitroSense on Nitro ANV15-52 (`docs/REVERSE_ENGINEERING_REPORT.md`).
 - Initial 9-crate Rust workspace, local Named Pipe IPC service, safety-bounded fan controller, and profile store.
+

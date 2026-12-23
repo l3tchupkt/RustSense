@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustsense_core::{
@@ -25,7 +27,8 @@ pub struct AcerServiceBackend {
     sysmon: AcerTcpClient,
     caps: CapabilityReport,
     cpu_sampler: CpuUsageSampler,
-    cached_gpu: Option<GpuTelemetry>,
+    cached_gpu: Arc<Mutex<Option<GpuTelemetry>>>,
+    gpu_poll_in_flight: Arc<AtomicBool>,
     last_gpu_poll: Option<Instant>,
     cached_battery_meta: Option<(Option<u32>, Option<u32>, Option<u32>)>,
 }
@@ -49,7 +52,8 @@ impl AcerServiceBackend {
             sysmon,
             caps,
             cpu_sampler: CpuUsageSampler::new(),
-            cached_gpu: None,
+            cached_gpu: Arc::new(Mutex::new(None)),
+            gpu_poll_in_flight: Arc::new(AtomicBool::new(false)),
             last_gpu_poll: None,
             cached_battery_meta: None,
         })
@@ -59,15 +63,27 @@ impl AcerServiceBackend {
         self.cached_battery_meta = Some((full_mwh, design_mwh, cycles));
     }
 
+    /// Triggers an asynchronous GPU poll when the throttle interval expires so the
+    /// shared `ServiceState` mutex is never held across an external `nvidia-smi` call.
     fn poll_gpu_throttled(&mut self) -> Option<GpuTelemetry> {
         let should_poll = self
             .last_gpu_poll
             .map_or(true, |t| t.elapsed() >= Duration::from_millis(1500));
-        if should_poll {
-            self.cached_gpu = query_nvidia_gpu();
+        if should_poll && !self.gpu_poll_in_flight.swap(true, Ordering::AcqRel) {
             self.last_gpu_poll = Some(Instant::now());
+            let slot = Arc::clone(&self.cached_gpu);
+            let flag = Arc::clone(&self.gpu_poll_in_flight);
+            let _ = std::thread::Builder::new()
+                .name("rustsense-gpu".into())
+                .spawn(move || {
+                    let result = query_nvidia_gpu();
+                    if let Ok(mut guard) = slot.lock() {
+                        *guard = result;
+                    }
+                    flag.store(false, Ordering::Release);
+                });
         }
-        self.cached_gpu.clone()
+        self.cached_gpu.lock().ok().and_then(|g| g.clone())
     }
 }
 

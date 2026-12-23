@@ -20,27 +20,29 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_F9, VK_TAB,
+    ReleaseCapture, SetCapture, VK_1, VK_2, VK_3, VK_4, VK_5, VK_F9, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
-    GetMessageW, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetWindowPos,
-    ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL, IDC_ARROW,
-    MINMAXINFO, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER, WINDOW_EX_STYLE,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WM_SETICON, WM_SIZE,
-    WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    GetMessageW, KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
+    SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, ICON_BIG, ICON_SMALL,
+    IDC_ARROW, MINMAXINFO, MSG, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOMOVE, SWP_NOZORDER,
+    WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
+    WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::gfx::GfxContext;
 use crate::ipc_worker::{IpcWorker, ServiceCommand};
 use crate::platform::{
-    add_tray_icon, check_latest_release, enable_dark_titlebar, enable_per_monitor_dpi,
-    launch_local_app, load_app_icon, notify_hwnd, remove_tray_icon, set_launch_at_startup,
+    acquire_single_instance, add_tray_icon, check_latest_release, enable_dark_titlebar,
+    enable_per_monitor_dpi, load_app_icon, notify_hwnd, remove_tray_icon, set_launch_at_startup,
     show_tray_menu, volume_space_gb, window_dpi_scale, TRAY_CMD_AUTO_FAN, TRAY_CMD_EXIT,
     TRAY_CMD_PROFILE_GAMING, TRAY_CMD_PROFILE_QUIET, TRAY_CMD_SHOW, WM_APP_STATE_UPDATED,
     WM_APP_TRAYICON,
 };
+
+const SPLASH_TIMER_ID: usize = 77;
 use crate::state::{
     AppState, CurveEditState, DragTarget, ScenarioSubTab, Tab, UiAction, COMPACT_HEIGHT,
     COMPACT_WIDTH, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, TOP_BAR_HEIGHT,
@@ -77,6 +79,11 @@ fn main() {
 
     enable_per_monitor_dpi();
 
+    // Prevent duplicate UI instances (focuses existing window if already running).
+    let Some(_instance_guard) = acquire_single_instance() else {
+        return;
+    };
+
     let gfx = match GfxContext::new() {
         Ok(g) => g,
         Err(e) => {
@@ -87,8 +94,11 @@ fn main() {
 
     let init_sampling = settings.sampling_interval_ms.clamp(500, 10_000);
     let compact = settings.compact_mode;
-    let state = Arc::new(Mutex::new(AppState::new(settings, use_mock)));
-    let worker = IpcWorker::spawn(Arc::clone(&state), use_mock, init_sampling);
+    let auto_svc = settings.auto_start_service;
+    let show_splash = settings.startup_splash_enabled && !start_minimized && !compact;
+    let splash_ms = settings.startup_splash_ms.clamp(300, 3000);
+    let state = Arc::new(Mutex::new(AppState::new(settings, use_mock, show_splash)));
+    let worker = IpcWorker::spawn(Arc::clone(&state), use_mock, auto_svc, init_sampling);
 
     let class_name: PCWSTR = w!("RustSenseMainWindow");
     let (init_w, init_h) = if compact {
@@ -179,6 +189,9 @@ fn main() {
 
         if !start_minimized {
             let _ = ShowWindow(hwnd, SW_SHOW);
+            if show_splash {
+                let _ = SetTimer(hwnd, SPLASH_TIMER_ID, splash_ms, None);
+            }
         }
 
         let mut msg = MSG::default();
@@ -303,14 +316,35 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             }
             LRESULT(0)
         }
+        WM_TIMER => {
+            if wparam.0 == SPLASH_TIMER_ID {
+                unsafe {
+                    let _ = KillTimer(hwnd, SPLASH_TIMER_ID);
+                }
+                RUNTIME.with(|slot| {
+                    if let Some(rt) = slot.borrow().as_ref() {
+                        if let Ok(mut st) = rt.state.lock() {
+                            st.splash_active = false;
+                        }
+                    }
+                });
+                unsafe {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
         WM_APP_STATE_UPDATED => {
-            // Partial invalidation: skip redraw on static Apps/Settings pages when sidebar is collapsed
+            // Partial invalidation: skip redraw while splash is active or on static Settings with sidebar collapsed
             RUNTIME.with(|slot| {
                 if let Some(rt) = slot.borrow().as_ref() {
                     let (should_draw, compact) = rt
                         .state
                         .lock()
                         .map(|s| {
+                            if s.splash_active {
+                                return (false, false);
+                            }
                             let dynamic_tab = matches!(
                                 s.active_tab,
                                 Tab::Home | Tab::Scenario | Tab::Monitoring | Tab::Checkup
@@ -504,8 +538,6 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         Some(Tab::Checkup)
                     } else if vk == VK_5.0 {
                         Some(Tab::Monitoring)
-                    } else if vk == VK_6.0 {
-                        Some(Tab::Apps)
                     } else if vk == VK_F9.0 {
                         if let Ok(mut st) = rt.state.lock() {
                             st.sidebar_collapsed = !st.sidebar_collapsed;
@@ -572,10 +604,14 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
 fn switch_tab(rt: &WindowRuntime, tab: Tab) {
     if let Ok(mut st) = rt.state.lock() {
         st.active_tab = tab;
+        if st.settings.restore_monitoring_state {
+            st.settings.last_active_tab = tab.index() as u8;
+            let _ = st.settings.save();
+        }
     }
     let mode = match tab {
         Tab::Monitoring | Tab::Scenario | Tab::Home => SamplingMode::Normal,
-        Tab::Settings | Tab::Checkup | Tab::Apps => SamplingMode::Background,
+        Tab::Settings | Tab::Checkup => SamplingMode::Background,
     };
     rt.worker.send(ServiceCommand::SetSamplingMode(mode));
 }
@@ -852,12 +888,14 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
         UiAction::SetSoundMode(m) => rt.worker.send(ServiceCommand::SetSoundMode(m)),
         UiAction::ToggleLaunchAtStartup => {
             if let Ok(mut st) = rt.state.lock() {
-                let next = !st.settings.launch_at_startup;
-                match set_launch_at_startup(next) {
+                let next = !st.startup_registered;
+                match set_launch_at_startup(next, st.settings.start_minimized) {
                     Ok(()) => {
+                        st.startup_registered = next;
                         st.settings.launch_at_startup = next;
                         let _ = st.settings.save();
-                        st.status_message = format!("Launch at startup: {}", if next { "ON" } else { "OFF" });
+                        st.status_message = format!("Start with Windows: {}", if next { "Enabled" } else { "Disabled" });
+                        st.error_message = None;
                     }
                     Err(e) => st.error_message = Some(e),
                 }
@@ -872,6 +910,43 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
         UiAction::ToggleStartMinimized => {
             if let Ok(mut st) = rt.state.lock() {
                 st.settings.start_minimized = !st.settings.start_minimized;
+                if st.startup_registered {
+                    let _ = set_launch_at_startup(true, st.settings.start_minimized);
+                }
+                let _ = st.settings.save();
+            }
+        }
+        UiAction::ToggleAutoStartService => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.auto_start_service = !st.settings.auto_start_service;
+                let _ = st.settings.save();
+                st.status_message = format!(
+                    "Auto-start service: {}",
+                    if st.settings.auto_start_service { "ON" } else { "OFF" }
+                );
+            }
+        }
+        UiAction::ToggleStartupSplash => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.startup_splash_enabled = !st.settings.startup_splash_enabled;
+                let _ = st.settings.save();
+            }
+        }
+        UiAction::CycleSplashDuration => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.startup_splash_ms = match st.settings.startup_splash_ms {
+                    0..=600 => 900,
+                    601..=1100 => 1500,
+                    1101..=1700 => 2000,
+                    _ => 500,
+                };
+                let _ = st.settings.save();
+                st.status_message = format!("Startup splash duration: {} ms", st.settings.startup_splash_ms);
+            }
+        }
+        UiAction::ToggleRestoreView => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.settings.restore_monitoring_state = !st.settings.restore_monitoring_state;
                 let _ = st.settings.save();
             }
         }
@@ -964,25 +1039,6 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                     }
                     notify_hwnd(hwnd_raw);
                 });
-        }
-        UiAction::LaunchLocalApp(idx) => {
-            let app = rt.state.lock().ok().and_then(|st| st.installed_apps.get(idx).cloned());
-            if let Some(a) = app {
-                match launch_local_app(&a.target, &a.args) {
-                    Ok(()) => {
-                        if let Ok(mut st) = rt.state.lock() {
-                            st.status_message = format!("Launched {}", a.label);
-                            st.error_message = None;
-                        }
-                    }
-                    Err(e) => {
-                        if let Ok(mut st) = rt.state.lock() {
-                            st.status_message = format!("Could not launch {}", a.label);
-                            st.error_message = Some(e);
-                        }
-                    }
-                }
-            }
         }
         UiAction::RefreshMetadata => rt.worker.send(ServiceCommand::RefreshMetadata),
         UiAction::ReconnectService => rt.worker.send(ServiceCommand::ReconnectNow),

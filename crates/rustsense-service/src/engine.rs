@@ -493,18 +493,21 @@ pub fn spawn_telemetry_loop(
     shutdown: Arc<AtomicBool>,
     sampling_ms: Arc<AtomicU64>,
 ) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        while !shutdown.load(Ordering::Relaxed) {
-            if let Ok(mut guard) = state.lock() {
-                let _ = guard.collect_once();
+    std::thread::Builder::new()
+        .name("rustsense-telemetry".into())
+        .spawn(move || {
+            while !shutdown.load(Ordering::Relaxed) {
+                if let Ok(mut guard) = state.lock() {
+                    let _ = guard.collect_once();
+                }
+                let interval = sampling_ms.load(Ordering::Relaxed).clamp(250, 10_000);
+                let mut slept = 0u64;
+                while slept < interval && !shutdown.load(Ordering::Relaxed) {
+                    let step = (interval - slept).min(200);
+                    std::thread::sleep(Duration::from_millis(step));
+                    slept += step;
+                }
             }
-            let interval = sampling_ms.load(Ordering::Relaxed).clamp(250, 10_000);
-            let mut slept = 0u64;
-            while slept < interval && !shutdown.load(Ordering::Relaxed) {
-                let step = (interval - slept).min(200);
-                std::thread::sleep(Duration::from_millis(step));
-                slept += step;
-            }
-        }
-    })
+        })
+        .expect("failed to spawn rustsense-telemetry thread")
 }

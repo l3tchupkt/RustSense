@@ -54,7 +54,12 @@ pub struct IpcWorker {
 }
 
 impl IpcWorker {
-    pub fn spawn(state: Arc<Mutex<AppState>>, use_mock: bool, initial_sampling_ms: u64) -> Self {
+    pub fn spawn(
+        state: Arc<Mutex<AppState>>,
+        use_mock: bool,
+        auto_start_service: bool,
+        initial_sampling_ms: u64,
+    ) -> Self {
         let (tx, rx): (Sender<ServiceCommand>, Receiver<ServiceCommand>) = mpsc::channel();
         let paused = Arc::new(AtomicBool::new(false));
         let sampling_ms = Arc::new(AtomicU64::new(initial_sampling_ms.clamp(500, 10_000)));
@@ -72,7 +77,7 @@ impl IpcWorker {
                 let client = IpcClient::default();
                 let mut owned_service: Option<Child> = None;
 
-                if !client.ping() {
+                if !client.ping() && auto_start_service {
                     owned_service = spawn_sibling_service(use_mock);
                     for _ in 0..40 {
                         if shutdown_bg.load(Ordering::Relaxed) || client.ping() {

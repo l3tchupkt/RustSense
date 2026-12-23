@@ -4,8 +4,8 @@ use windows::core::{PCWSTR, w};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
-    KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -158,22 +158,72 @@ pub fn show_tray_menu(hwnd: HWND) -> usize {
     }
 }
 
+/// Acquires a per-user named mutex to prevent duplicate RustSense UI instances.
+/// Returns `Some(handle)` if this is the primary instance, or `None` if already running.
+pub fn acquire_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    // SAFETY: Creating a named local mutex scoped to the current user session.
+    unsafe {
+        let handle = CreateMutexW(None, true, w!("Local\\RustSense_SingleInstance_v1")).ok()?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+            // Bring existing window forward if present.
+            if let Ok(existing) =
+                windows::Win32::UI::WindowsAndMessaging::FindWindowW(w!("RustSenseMainWindow"), None)
+            {
+                if !existing.0.is_null() {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        existing,
+                        windows::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+                    );
+                    let _ = SetForegroundWindow(existing);
+                }
+            }
+            return None;
+        }
+        Some(handle)
+    }
+}
+
+/// Queries whether the per-user Windows Run registry entry is currently registered.
+pub fn is_launch_at_startup_enabled() -> bool {
+    // SAFETY: Read-only HKCU registry query with explicit RegCloseKey cleanup.
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_READ, &mut hkey).is_err() {
+            return false;
+        }
+        let mut size: u32 = 0;
+        let status = RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, Some(&mut size));
+        let _ = RegCloseKey(hkey);
+        status.is_ok() && size > 0
+    }
+}
+
 /// Adds or removes RustSense from `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
-pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
+/// Passes `--minimized` when `start_minimized` is enabled.
+pub fn set_launch_at_startup(enabled: bool, start_minimized: bool) -> Result<(), String> {
     // SAFETY: Scoped HKCU registry write with explicit RegCloseKey cleanup.
     unsafe {
         let mut hkey = HKEY::default();
         let status = RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &mut hkey);
         if status.is_err() {
-            return Err(format!("RegOpenKeyExW failed: {:?}", status));
+            return Err(format!("Could not open startup registry key ({status:?})"));
         }
         let result = if enabled {
-            let exe = std::env::current_exe()
-                .map_err(|e| e.to_string())?
-                .to_string_lossy()
-                .into_owned();
-            let quoted = format!("\"{exe}\"");
-            let utf16: Vec<u16> = quoted.encode_utf16().chain(Some(0)).collect();
+            let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
+            if !exe_path.exists() {
+                let _ = RegCloseKey(hkey);
+                return Err("Application executable path not found".into());
+            }
+            let exe = exe_path.to_string_lossy();
+            let val = if start_minimized {
+                format!("\"{exe}\" --minimized")
+            } else {
+                format!("\"{exe}\"")
+            };
+            let utf16: Vec<u16> = val.encode_utf16().chain(Some(0)).collect();
             let bytes = std::slice::from_raw_parts(utf16.as_ptr() as *const u8, utf16.len() * 2);
             RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes))
         } else {
@@ -181,7 +231,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<(), String> {
         };
         let _ = RegCloseKey(hkey);
         if result.is_err() && enabled {
-            return Err(format!("RegSetValueExW failed: {:?}", result));
+            return Err(format!("Failed to update startup entry ({result:?})"));
         }
         Ok(())
     }
@@ -224,122 +274,6 @@ pub fn volume_space_gb(root: &str) -> Option<(f64, f64)> {
     }
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;
     Some((free_avail as f64 / GB, total as f64 / GB))
-}
-
-#[derive(Debug, Clone)]
-pub struct LocalAppShortcut {
-    pub label: String,
-    pub short_tag: String,
-    pub description: String,
-    pub target: String,
-    pub args: String,
-}
-
-/// Discovers ONLY genuinely installed local hardware/system utilities.
-pub fn detect_installed_apps() -> Vec<LocalAppShortcut> {
-    let mut apps = Vec::new();
-    let check_exe = |path: &str| std::path::Path::new(path).exists();
-
-    let nv_app = r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe";
-    let nv_gfe = r"C:\Program Files\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe";
-    let nv_cp = r"C:\Windows\System32\nvcplui.exe";
-    if check_exe(nv_app) {
-        apps.push(LocalAppShortcut {
-            label: "NVIDIA App".into(),
-            short_tag: "NV".into(),
-            description: "Installed GPU driver & performance utility".into(),
-            target: nv_app.into(),
-            args: String::new(),
-        });
-    } else if check_exe(nv_gfe) {
-        apps.push(LocalAppShortcut {
-            label: "GeForce Experience".into(),
-            short_tag: "NV".into(),
-            description: "Installed NVIDIA GPU utility".into(),
-            target: nv_gfe.into(),
-            args: String::new(),
-        });
-    } else if check_exe(nv_cp) {
-        apps.push(LocalAppShortcut {
-            label: "NVIDIA Control Panel".into(),
-            short_tag: "NV".into(),
-            description: "NVIDIA display & 3D driver settings".into(),
-            target: nv_cp.into(),
-            args: String::new(),
-        });
-    }
-
-    if check_exe(r"C:\Windows\System32\DTS\PC\APO4x\DtsApo4Service.exe") {
-        apps.push(LocalAppShortcut {
-            label: "Sound Settings".into(),
-            short_tag: "DTS".into(),
-            description: "Windows audio & DTS APO4 device output".into(),
-            target: "ms-settings:sound".into(),
-            args: String::new(),
-        });
-    }
-
-    let tm = r"C:\Windows\System32\Taskmgr.exe";
-    if check_exe(tm) {
-        apps.push(LocalAppShortcut {
-            label: "Task Manager".into(),
-            short_tag: "TM".into(),
-            description: "Windows processes & performance monitor".into(),
-            target: tm.into(),
-            args: String::new(),
-        });
-    }
-
-    let dev = r"C:\Windows\System32\devmgmt.msc";
-    if check_exe(dev) {
-        apps.push(LocalAppShortcut {
-            label: "Device Manager".into(),
-            short_tag: "DM".into(),
-            description: "Inspect hardware drivers & PCI devices".into(),
-            target: dev.into(),
-            args: String::new(),
-        });
-    }
-
-    let pwr = r"C:\Windows\System32\powercfg.cpl";
-    if check_exe(pwr) {
-        apps.push(LocalAppShortcut {
-            label: "Power Options".into(),
-            short_tag: "PWR".into(),
-            description: "Windows power scheme configuration".into(),
-            target: pwr.into(),
-            args: String::new(),
-        });
-    }
-
-    apps
-}
-
-pub fn launch_local_app(target: &str, args: &str) -> Result<(), String> {
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let is_uri = target.starts_with("ms-settings:");
-    if !is_uri && !std::path::Path::new(target).exists() {
-        return Err(format!("Executable not found: {target}"));
-    }
-    let t: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
-    let a: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: Standard ShellExecuteW launch of verified local system utility.
-    let res = unsafe {
-        ShellExecuteW(
-            HWND::default(),
-            w!("open"),
-            PCWSTR(t.as_ptr()),
-            if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) },
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if (res.0 as isize) <= 32 {
-        Err(format!("Failed to launch utility (code {})", res.0 as isize))
-    } else {
-        Ok(())
-    }
 }
 
 /// Checks GitHub Releases API for the latest published version of RustSense.

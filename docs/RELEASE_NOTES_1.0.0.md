@@ -59,3 +59,4 @@ RustSense **1.0.0** is the first stable production release of our independent, n
 | UI Startup | **142 ms** | — | — |
 | Service Pipe Ready | **782 ms** | — | — |
 | Threads (UI / Service) | **17 / 6** | 136 | 232 |
+

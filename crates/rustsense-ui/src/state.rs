@@ -5,7 +5,7 @@ use rustsense_core::{
 };
 use rustsense_fan::default_curves;
 
-use crate::platform::{detect_installed_apps, volume_space_gb, LocalAppShortcut};
+use crate::platform::{is_launch_at_startup_enabled, volume_space_gb};
 
 pub const DEFAULT_WIDTH: i32 = 1180;
 pub const DEFAULT_HEIGHT: i32 = 700;
@@ -25,17 +25,15 @@ pub enum Tab {
     Settings,
     Checkup,
     Monitoring,
-    Apps,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 5] = [
         Self::Home,
         Self::Scenario,
         Self::Settings,
         Self::Checkup,
         Self::Monitoring,
-        Self::Apps,
     ];
 
     pub fn label(self) -> &'static str {
@@ -45,7 +43,6 @@ impl Tab {
             Self::Settings => "Personal Settings",
             Self::Checkup => "Checkup",
             Self::Monitoring => "Monitoring",
-            Self::Apps => "Apps",
         }
     }
 
@@ -227,6 +224,10 @@ pub enum UiAction {
     ToggleLaunchAtStartup,
     ToggleMinimizeToTray,
     ToggleStartMinimized,
+    ToggleAutoStartService,
+    ToggleStartupSplash,
+    CycleSplashDuration,
+    ToggleRestoreView,
     ToggleTempUnit,
     CycleSamplingInterval,
     SetAccentTheme(AccentTheme),
@@ -235,7 +236,6 @@ pub enum UiAction {
     CheckComponent(&'static str),
     RefreshMetadata,
     CheckUpdate,
-    LaunchLocalApp(usize),
     ReconnectService,
     DragCpuSlider,
     DragGpuSlider,
@@ -288,7 +288,8 @@ pub struct AppState {
     pub last_check_ram: Option<String>,
     pub system_drive_space: Option<(f64, f64)>,
     pub update_status: String,
-    pub installed_apps: Vec<LocalAppShortcut>,
+    pub startup_registered: bool,
+    pub splash_active: bool,
     pub status_message: String,
     pub error_message: Option<String>,
     pub hover_point: Option<(f32, f32)>,
@@ -300,10 +301,16 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(settings: AppSettings, is_mock: bool) -> Self {
+    pub fn new(settings: AppSettings, is_mock: bool, splash_active: bool) -> Self {
         let curve = default_curves()[1].clone();
+        let initial_tab = if settings.restore_monitoring_state {
+            Tab::from_index(settings.last_active_tab as usize)
+        } else {
+            Tab::Home
+        };
+        let startup_registered = is_launch_at_startup_enabled();
         Self {
-            active_tab: Tab::Home,
+            active_tab: initial_tab,
             scenario_subtab: ScenarioSubTab::Mode,
             settings_cat: SettingsCategory::Battery,
             sidebar_collapsed: false,
@@ -335,7 +342,8 @@ impl AppState {
             last_check_ram: None,
             system_drive_space: volume_space_gb("C:\\"),
             update_status: format!("Current: v{}", env!("CARGO_PKG_VERSION")),
-            installed_apps: detect_installed_apps(),
+            startup_registered,
+            splash_active,
             status_message: "Connecting to RustSense service...".to_string(),
             error_message: None,
             hover_point: None,

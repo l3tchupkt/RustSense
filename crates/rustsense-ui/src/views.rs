@@ -33,6 +33,11 @@ pub fn render(gfx: &mut GfxContext, state: &mut AppState, width: f32, height: f3
 
     gfx.fill_rect(RectF::xywh(0.0, 0.0, width, height), BG_CANVAS);
 
+    if state.splash_active {
+        render_splash(gfx, width, height);
+        return;
+    }
+
     if state.settings.compact_mode {
         render_compact(gfx, state, width, height);
         return;
@@ -60,7 +65,6 @@ pub fn render(gfx: &mut GfxContext, state: &mut AppState, width: f32, height: f3
         Tab::Settings => render_settings(gfx, state, body, acc),
         Tab::Checkup => render_checkup(gfx, state, body, acc),
         Tab::Monitoring => render_monitoring(gfx, state, body, acc),
-        Tab::Apps => render_apps(gfx, state, body, acc),
     }
 
     if !state.sidebar_collapsed {
@@ -89,9 +93,9 @@ fn render_top_nav(gfx: &mut GfxContext, state: &mut AppState, width: f32, acc: R
         TextAlign::Left,
     );
 
-    // Horizontal navigation tabs
-    let mut x = 138.0f32;
-    let widths: [f32; 6] = [56.0, 74.0, 126.0, 70.0, 88.0, 54.0];
+    // Horizontal navigation tabs (5 sections)
+    let mut x = 148.0f32;
+    let widths: [f32; 5] = [66.0, 84.0, 134.0, 78.0, 96.0];
     for (i, tab) in Tab::ALL.iter().enumerate() {
         let w = widths[i];
         let r = RectF::xywh(x, 0.0, w, TOP_BAR_HEIGHT);
@@ -111,7 +115,7 @@ fn render_top_nav(gfx: &mut GfxContext, state: &mut AppState, width: f32, acc: R
             gfx.fill_rect(RectF::xywh(x + 4.0, TOP_BAR_HEIGHT - 3.0, w - 8.0, 3.0), acc);
         }
         push_hit(state, r, UiAction::SelectTab(*tab));
-        x += w + 4.0;
+        x += w + 10.0;
     }
 
     // Right-side utility buttons: Compact mode + Sidebar collapse toggle
@@ -142,30 +146,31 @@ fn render_right_sidebar(gfx: &mut GfxContext, state: &mut AppState, r: RectF, ac
     gfx.fill_rect(r, BG_SIDEBAR);
     gfx.draw_line(r.left, r.top, r.left, r.bottom, BORDER_STRONG, 1.0);
 
-    let pad = 10.0;
+    let pad = 12.0;
     let card_w = r.width() - pad * 2.0;
-    let mut y = r.top + 10.0;
+    let gap_y = 14.0;
+    let mut y = r.top + 14.0;
 
     // 1. Scenario Profile Card
-    let sc_h = 128.0;
+    let sc_h = 144.0;
     let sc = RectF::xywh(r.left + pad, y, card_w, sc_h);
     gfx.fill_rect(sc, BG_SIDEBAR_CARD);
     gfx.draw_rect(sc, BORDER, 1.0);
     gfx.draw_text(
         "Scenario Profile",
-        RectF::xywh(sc.left + 10.0, sc.top + 5.0, card_w - 20.0, 18.0),
+        RectF::xywh(sc.left + 10.0, sc.top + 6.0, card_w - 20.0, 20.0),
         FontKind::Section,
         acc,
         TextAlign::Left,
     );
-    gfx.draw_line(sc.left + 8.0, sc.top + 25.0, sc.right - 8.0, sc.top + 25.0, BORDER, 1.0);
+    gfx.draw_line(sc.left + 8.0, sc.top + 28.0, sc.right - 8.0, sc.top + 28.0, BORDER, 1.0);
 
     let active_prof = if state.active_profile.is_empty() {
         "Daily Use"
     } else {
         state.active_profile.as_str()
     };
-    let sel_r = RectF::xywh(sc.left + 10.0, sc.top + 32.0, card_w - 20.0, 24.0);
+    let sel_r = RectF::xywh(sc.left + 10.0, sc.top + 38.0, card_w - 20.0, 26.0);
     let sel_hov = is_hovered(state, sel_r);
     gfx.fill_rect(sel_r, if sel_hov { BG_CONTROL_HOVER } else { BG_PANEL_ALT });
     gfx.draw_rect(sel_r, if sel_hov { acc } else { BORDER_STRONG }, 1.0);
@@ -187,12 +192,12 @@ fn render_right_sidebar(gfx: &mut GfxContext, state: &mut AppState, r: RectF, ac
 
     let mode_lbl = state.active_power_plan_mode().label();
     let fan_lbl = state.fan_state.mode.label();
-    draw_kv_mini(gfx, sc.left + 10.0, sc.top + 62.0, card_w - 20.0, "Mode", mode_lbl, TEXT_PRIMARY);
-    draw_kv_mini(gfx, sc.left + 10.0, sc.top + 81.0, card_w - 20.0, "Fan", fan_lbl, TEXT_PRIMARY);
+    draw_kv_mini(gfx, sc.left + 10.0, sc.top + 72.0, card_w - 20.0, "Mode", mode_lbl, TEXT_PRIMARY);
+    draw_kv_mini(gfx, sc.left + 10.0, sc.top + 94.0, card_w - 20.0, "Fan", fan_lbl, TEXT_PRIMARY);
 
-    let sc_det = RectF::xywh(sc.left + 1.0, sc.bottom - 22.0, card_w - 2.0, 21.0);
+    let sc_det = RectF::xywh(sc.left + 1.0, sc.bottom - 24.0, card_w - 2.0, 23.0);
     gfx.fill_rect(sc_det, BG_PANEL_ALT);
-    gfx.draw_line(sc.left, sc.bottom - 22.0, sc.right, sc.bottom - 22.0, BORDER, 1.0);
+    gfx.draw_line(sc.left, sc.bottom - 24.0, sc.right, sc.bottom - 24.0, BORDER, 1.0);
     gfx.draw_text(
         "Details >",
         RectF::xywh(sc_det.left, sc_det.top, sc_det.width() - 10.0, sc_det.height()),
@@ -202,21 +207,21 @@ fn render_right_sidebar(gfx: &mut GfxContext, state: &mut AppState, r: RectF, ac
     );
     push_hit(state, sc_det, UiAction::SelectTab(Tab::Scenario));
 
-    y += sc_h + 10.0;
+    y += sc_h + gap_y;
 
     // 2. Monitoring 3x2 Mini Grid
-    let mn_h = 158.0;
+    let mn_h = 186.0;
     let mn = RectF::xywh(r.left + pad, y, card_w, mn_h);
     gfx.fill_rect(mn, BG_SIDEBAR_CARD);
     gfx.draw_rect(mn, BORDER, 1.0);
     gfx.draw_text(
         "Monitoring",
-        RectF::xywh(mn.left + 10.0, mn.top + 5.0, card_w - 20.0, 18.0),
+        RectF::xywh(mn.left + 10.0, mn.top + 6.0, card_w - 20.0, 20.0),
         FontKind::Section,
         acc,
         TextAlign::Left,
     );
-    gfx.draw_line(mn.left + 8.0, mn.top + 25.0, mn.right - 8.0, mn.top + 25.0, BORDER, 1.0);
+    gfx.draw_line(mn.left + 8.0, mn.top + 28.0, mn.right - 8.0, mn.top + 28.0, BORDER, 1.0);
 
     let gpu_u = state
         .latest
@@ -249,23 +254,23 @@ fn render_right_sidebar(gfx: &mut GfxContext, state: &mut AppState, r: RectF, ac
         ("System", sys_t, tsuf),
         ("RAM", ram_u, "%"),
     ];
-    let gap = 5.0;
+    let gap = 6.0;
     let tw = (card_w - 20.0 - gap * 2.0) / 3.0;
-    let th = 46.0;
+    let th = 56.0;
     for (idx, (lbl, val, unit)) in tiles.iter().enumerate() {
         let col = (idx % 3) as f32;
         let row = (idx / 3) as f32;
-        let tr = RectF::xywh(mn.left + 10.0 + col * (tw + gap), mn.top + 32.0 + row * (th + gap), tw, th);
+        let tr = RectF::xywh(mn.left + 10.0 + col * (tw + gap), mn.top + 38.0 + row * (th + gap), tw, th);
         gfx.fill_rect(tr, BG_PANEL_ALT);
         gfx.draw_rect(tr, BORDER, 0.8);
-        gfx.draw_text(lbl, RectF::xywh(tr.left + 5.0, tr.top + 2.0, tw - 8.0, 13.0), FontKind::Tiny, TEXT_SECONDARY, TextAlign::Left);
-        gfx.draw_text(val, RectF::xywh(tr.left + 5.0, tr.top + 16.0, tw - 10.0, 22.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
-        gfx.draw_text(unit, RectF::xywh(tr.left + 4.0, tr.bottom - 14.0, tw - 8.0, 12.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Right);
+        gfx.draw_text(lbl, RectF::xywh(tr.left + 5.0, tr.top + 4.0, tw - 8.0, 14.0), FontKind::Tiny, TEXT_SECONDARY, TextAlign::Left);
+        gfx.draw_text(val, RectF::xywh(tr.left + 5.0, tr.top + 20.0, tw - 10.0, 24.0), FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Left);
+        gfx.draw_text(unit, RectF::xywh(tr.left + 4.0, tr.bottom - 15.0, tw - 8.0, 12.0), FontKind::Tiny, TEXT_MUTED, TextAlign::Right);
     }
 
-    let mn_det = RectF::xywh(mn.left + 1.0, mn.bottom - 22.0, card_w - 2.0, 21.0);
+    let mn_det = RectF::xywh(mn.left + 1.0, mn.bottom - 24.0, card_w - 2.0, 23.0);
     gfx.fill_rect(mn_det, BG_PANEL_ALT);
-    gfx.draw_line(mn.left, mn.bottom - 22.0, mn.right, mn.bottom - 22.0, BORDER, 1.0);
+    gfx.draw_line(mn.left, mn.bottom - 24.0, mn.right, mn.bottom - 24.0, BORDER, 1.0);
     gfx.draw_text(
         "Details >",
         RectF::xywh(mn_det.left, mn_det.top, mn_det.width() - 10.0, mn_det.height()),
@@ -275,99 +280,39 @@ fn render_right_sidebar(gfx: &mut GfxContext, state: &mut AppState, r: RectF, ac
     );
     push_hit(state, mn_det, UiAction::SelectTab(Tab::Monitoring));
 
-    y += mn_h + 10.0;
+    y += mn_h + gap_y;
 
     // 3. Live Update Card
-    let lu_h = 104.0;
+    let lu_h = 128.0;
     let lu = RectF::xywh(r.left + pad, y, card_w, lu_h);
     gfx.fill_rect(lu, BG_SIDEBAR_CARD);
     gfx.draw_rect(lu, BORDER, 1.0);
     gfx.draw_text(
         "Live Update",
-        RectF::xywh(lu.left + 10.0, lu.top + 5.0, card_w - 20.0, 18.0),
+        RectF::xywh(lu.left + 10.0, lu.top + 6.0, card_w - 20.0, 20.0),
         FontKind::Section,
         acc,
         TextAlign::Left,
     );
-    gfx.draw_line(lu.left + 8.0, lu.top + 25.0, lu.right - 8.0, lu.top + 25.0, BORDER, 1.0);
+    gfx.draw_line(lu.left + 8.0, lu.top + 28.0, lu.right - 8.0, lu.top + 28.0, BORDER, 1.0);
     let up_status = state.update_status.clone();
     gfx.draw_text(
         &up_status,
-        RectF::xywh(lu.left + 10.0, lu.top + 30.0, card_w - 20.0, 18.0),
+        RectF::xywh(lu.left + 10.0, lu.top + 38.0, card_w - 20.0, 22.0),
         FontKind::Small,
         TEXT_SECONDARY,
         TextAlign::Center,
     );
-    let chk = RectF::xywh(lu.left + 14.0, lu.top + 52.0, card_w - 28.0, 24.0);
+    let chk = RectF::xywh(lu.left + 14.0, lu.top + 68.0, card_w - 28.0, 26.0);
     draw_button(gfx, state, chk, "Check Now", false, acc);
     push_hit(state, chk, UiAction::CheckUpdate);
     gfx.draw_text(
         &format!("RustSense v{}", env!("CARGO_PKG_VERSION")),
-        RectF::xywh(lu.left + 10.0, lu.bottom - 20.0, card_w - 20.0, 16.0),
+        RectF::xywh(lu.left + 10.0, lu.bottom - 24.0, card_w - 20.0, 18.0),
         FontKind::Tiny,
         TEXT_MUTED,
         TextAlign::Center,
     );
-
-    y += lu_h + 10.0;
-
-    // 4. App Shortcut Card (genuinely installed local utilities only)
-    let ap_h = 112.0;
-    if y + ap_h <= r.bottom - 4.0 {
-        let ap = RectF::xywh(r.left + pad, y, card_w, ap_h);
-        gfx.fill_rect(ap, BG_SIDEBAR_CARD);
-        gfx.draw_rect(ap, BORDER, 1.0);
-        gfx.draw_text(
-            "App Shortcut",
-            RectF::xywh(ap.left + 10.0, ap.top + 5.0, card_w - 20.0, 18.0),
-            FontKind::Section,
-            acc,
-            TextAlign::Left,
-        );
-        gfx.draw_line(ap.left + 8.0, ap.top + 25.0, ap.right - 8.0, ap.top + 25.0, BORDER, 1.0);
-
-        let max_show = state.installed_apps.len().min(4);
-        let tile_sz = 42.0;
-        let tgap = 8.0;
-        let mut tx = ap.left + 12.0;
-        for i in 0..max_show {
-            let tag = state.installed_apps[i].short_tag.clone();
-            let tr = RectF::xywh(tx, ap.top + 35.0, tile_sz, tile_sz);
-            let hov = is_hovered(state, tr);
-            let badge_col = match tag.as_str() {
-                "NV" => GREEN,
-                "DTS" => ORANGE,
-                "TM" => AMBER,
-                _ => BORDER_STRONG,
-            };
-            gfx.fill_rect(tr, if hov { BG_CONTROL_HOVER } else { BG_PANEL_ALT });
-            gfx.draw_rect(tr, if hov { acc } else { badge_col }, 1.2);
-            gfx.draw_text(&tag, tr, FontKind::BodySemi, TEXT_PRIMARY, TextAlign::Center);
-            push_hit(state, tr, UiAction::LaunchLocalApp(i));
-            tx += tile_sz + tgap;
-        }
-        if max_show == 0 {
-            gfx.draw_text(
-                "No shortcuts detected",
-                RectF::xywh(ap.left + 10.0, ap.top + 42.0, card_w - 20.0, 22.0),
-                FontKind::Tiny,
-                TEXT_MUTED,
-                TextAlign::Center,
-            );
-        }
-
-        let ap_det = RectF::xywh(ap.left + 1.0, ap.bottom - 22.0, card_w - 2.0, 21.0);
-        gfx.fill_rect(ap_det, BG_PANEL_ALT);
-        gfx.draw_line(ap.left, ap.bottom - 22.0, ap.right, ap.bottom - 22.0, BORDER, 1.0);
-        gfx.draw_text(
-            "Details >",
-            RectF::xywh(ap_det.left, ap_det.top, ap_det.width() - 10.0, ap_det.height()),
-            FontKind::Tiny,
-            if is_hovered(state, ap_det) { acc } else { TEXT_PRIMARY },
-            TextAlign::Right,
-        );
-        push_hit(state, ap_det, UiAction::SelectTab(Tab::Apps));
-    }
 }
 
 fn render_status_bar(gfx: &mut GfxContext, state: &mut AppState, r: RectF) {
@@ -1264,10 +1209,63 @@ fn render_settings(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc:
             );
         }
         SettingsCategory::System => {
-            gfx.draw_text("System & Preferences", RectF::xywh(x, y, w, 20.0), FontKind::Section, acc, TextAlign::Left);
-            y += 28.0;
+            // Section 1: System Information (compact 2x2 grid)
+            gfx.draw_text("System Information", RectF::xywh(x, y, w, 18.0), FontKind::Section, acc, TextAlign::Left);
+            y += 22.0;
             gfx.draw_line(x, y, x + w, y, BORDER, 1.0);
-            y += 14.0;
+            y += 8.0;
+
+            let col_w = (w - 28.0) * 0.5;
+            let win_s = if state.system_info.os_build.is_empty() {
+                "Windows 10/11".to_string()
+            } else {
+                format!("Windows (Build {})", state.system_info.os_build)
+            };
+            let app_s = format!("RustSense {}", env!("CARGO_PKG_VERSION"));
+            let reg_s = if state.startup_registered { "Registered (HKCU Run)" } else { "Not registered" };
+            let svc_s = if state.service_connected { "Connected" } else { "Disconnected" };
+
+            draw_kv_mini(gfx, x, y, col_w, "Windows", &win_s, TEXT_PRIMARY);
+            draw_kv_mini(gfx, x + col_w + 28.0, y, col_w, "Application", &app_s, acc);
+            y += 20.0;
+            draw_kv_mini(
+                gfx,
+                x,
+                y,
+                col_w,
+                "Startup",
+                reg_s,
+                if state.startup_registered { GREEN } else { TEXT_SECONDARY },
+            );
+            draw_kv_mini(
+                gfx,
+                x + col_w + 28.0,
+                y,
+                col_w,
+                "Service",
+                svc_s,
+                if state.service_connected { GREEN } else { CRIMSON },
+            );
+            y += 28.0;
+
+            // Section 2: System Boot Effect (honest separation of firmware vs Windows vs splash)
+            gfx.draw_text("System Boot Effect", RectF::xywh(x, y, w, 18.0), FontKind::Section, acc, TextAlign::Left);
+            let fw_badge = RectF::xywh(x + w - 196.0, y, 196.0, 18.0);
+            gfx.fill_rect_a(fw_badge, AMBER, 0.14);
+            gfx.draw_rect(fw_badge, AMBER, 0.8);
+            gfx.draw_text("Firmware Managed — Not Exposed", fw_badge, FontKind::Tiny, AMBER, TextAlign::Center);
+            y += 22.0;
+            gfx.draw_line(x, y, x + w, y, BORDER, 1.0);
+            y += 8.0;
+
+            draw_info_note(
+                gfx,
+                RectF::xywh(x, y, w, 62.0),
+                "BIOS / UEFI Boot Logo — Firmware Managed",
+                "Windows provides no safe universal API to replace the manufacturer BIOS boot logo. RustSense does not perform undocumented firmware writes; startup & splash below are Windows/app-level.",
+                AMBER,
+            );
+            y += 70.0;
 
             draw_toggle_row(
                 gfx,
@@ -1275,13 +1273,72 @@ fn render_settings(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc:
                 x,
                 y,
                 w,
-                "Launch at Windows startup",
-                "Register RustSense in HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run.",
-                state.settings.launch_at_startup,
+                "Start RustSense when Windows starts",
+                "Per-user Run key (HKCU\\...\\Run); no admin rights required.",
+                state.startup_registered,
                 UiAction::ToggleLaunchAtStartup,
                 acc,
             );
-            y += 58.0;
+            y += 40.0;
+            draw_toggle_row(
+                gfx,
+                state,
+                x,
+                y,
+                w,
+                "Start minimized",
+                "Launch directly into the system tray (--minimized).",
+                state.settings.start_minimized,
+                UiAction::ToggleStartMinimized,
+                acc,
+            );
+            y += 40.0;
+            draw_toggle_row(
+                gfx,
+                state,
+                x,
+                y,
+                w,
+                "Auto-start monitoring service",
+                "Launch rustsense-service.exe automatically when the UI starts.",
+                state.settings.auto_start_service,
+                UiAction::ToggleAutoStartService,
+                acc,
+            );
+            y += 40.0;
+            draw_toggle_row(
+                gfx,
+                state,
+                x,
+                y,
+                w,
+                "Restore previous view on launch",
+                "Reopen the last active tab (including Monitoring) on startup.",
+                state.settings.restore_monitoring_state,
+                UiAction::ToggleRestoreView,
+                acc,
+            );
+            y += 40.0;
+
+            // RustSense startup splash toggle + duration pill
+            let sp_lbl = format!("{} ms", state.settings.startup_splash_ms);
+            gfx.draw_text("RustSense startup splash", RectF::xywh(x, y, w - 140.0, 18.0), FontKind::BodySemi, TEXT_PRIMARY, TextAlign::Left);
+            gfx.draw_text("Shows the official RustSense logo while launching (app-level).", RectF::xywh(x, y + 18.0, w - 140.0, 16.0), FontKind::Tiny, TEXT_SECONDARY, TextAlign::Left);
+            let dur_r = RectF::xywh(x + w - 122.0, y + 6.0, 68.0, 22.0);
+            draw_button(gfx, state, dur_r, &sp_lbl, false, acc);
+            push_hit(state, dur_r, UiAction::CycleSplashDuration);
+            let sw = RectF::xywh(x + w - 44.0, y + 6.0, 42.0, 22.0);
+            let sp_on = state.settings.startup_splash_enabled;
+            gfx.fill_round_rect(sw, 11.0, if sp_on { acc } else { BG_CONTROL });
+            gfx.draw_round_rect(sw, 11.0, if sp_on { acc } else { BORDER_STRONG }, 1.0);
+            let kx = if sp_on { sw.right - 19.0 } else { sw.left + 3.0 };
+            gfx.fill_round_rect(RectF::xywh(kx, sw.top + 3.0, 16.0, 16.0), 8.0, TEXT_PRIMARY);
+            push_hit(state, sw, UiAction::ToggleStartupSplash);
+            y += 42.0;
+
+            // Section 3: Compact Application Preferences
+            gfx.draw_line(x, y, x + w, y, BORDER, 1.0);
+            y += 8.0;
             draw_toggle_row(
                 gfx,
                 state,
@@ -1294,34 +1351,20 @@ fn render_settings(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc:
                 UiAction::ToggleMinimizeToTray,
                 acc,
             );
-            y += 58.0;
-            draw_toggle_row(
-                gfx,
-                state,
-                x,
-                y,
-                w,
-                "Start minimized",
-                "Launch directly into the notification area on startup.",
-                state.settings.start_minimized,
-                UiAction::ToggleStartMinimized,
-                acc,
-            );
-            y += 64.0;
+            y += 42.0;
 
-            // Selector rows: Temp unit, Polling interval, Accent, Log level
-            draw_setting_selector(gfx, state, x, y, w, "Temperature Unit", state.settings.temperature_unit.suffix(), UiAction::ToggleTempUnit, acc);
-            y += 34.0;
+            // Inline selector strip: Temp unit | Telemetry Interval | Log Level
+            let sw3 = (w - 24.0) / 3.0;
+            draw_setting_selector(gfx, state, x, y, sw3, "Temp Unit", state.settings.temperature_unit.suffix(), UiAction::ToggleTempUnit, acc);
             let interval_s = format!("{} ms", state.settings.sampling_interval_ms);
-            draw_setting_selector(gfx, state, x, y, w, "Telemetry Interval", &interval_s, UiAction::CycleSamplingInterval, acc);
-            y += 34.0;
-            draw_setting_selector(gfx, state, x, y, w, "Log Level (restart)", &state.settings.log_level.clone(), UiAction::CycleLogLevel, acc);
-            y += 38.0;
+            draw_setting_selector(gfx, state, x + sw3 + 12.0, y, sw3, "Interval", &interval_s, UiAction::CycleSamplingInterval, acc);
+            draw_setting_selector(gfx, state, x + (sw3 + 12.0) * 2.0, y, sw3, "Log", &state.settings.log_level.clone(), UiAction::CycleLogLevel, acc);
+            y += 32.0;
 
-            gfx.draw_text("Accent Palette", RectF::xywh(x, y, 160.0, 26.0), FontKind::Body, TEXT_PRIMARY, TextAlign::Left);
-            let mut ax = x + 170.0;
+            gfx.draw_text("Accent Palette", RectF::xywh(x, y, 120.0, 24.0), FontKind::Body, TEXT_PRIMARY, TextAlign::Left);
+            let mut ax = x + 124.0;
             for t in AccentTheme::ALL {
-                let br = RectF::xywh(ax, y, 90.0, 26.0);
+                let br = RectF::xywh(ax, y, 90.0, 24.0);
                 draw_button(gfx, state, br, t.label(), state.settings.accent_theme == t, acc);
                 push_hit(state, br, UiAction::SetAccentTheme(t));
                 ax += 98.0;
@@ -1771,53 +1814,31 @@ fn draw_mon_device_panel<FT, FU>(
 }
 
 // ============================================================================
-// 6. APPS — Detected Local Hardware & System Utilities Only
+// Startup Splash (official RustSense logo, app-level only)
 // ============================================================================
 
-fn render_apps(gfx: &mut GfxContext, state: &mut AppState, body: RectF, acc: Rgb) {
-    let pad = 22.0;
-    let x = body.left + pad;
-    let w = body.width() - pad * 2.0;
-    gfx.draw_text("Installed Utilities", RectF::xywh(x, body.top + 14.0, 320.0, 22.0), FontKind::Title, TEXT_PRIMARY, TextAlign::Left);
+fn render_splash(gfx: &mut GfxContext, width: f32, height: f32) {
+    gfx.fill_rect(RectF::xywh(0.0, 0.0, width, height), BG_CANVAS);
+    let cx = width * 0.5;
+    let cy = height * 0.44;
+    gfx.draw_official_logo_hero(cx, cy, 184.0);
     gfx.draw_text(
-        "Locally installed hardware and Windows utilities.",
-        RectF::xywh(x, body.top + 38.0, w, 18.0),
+        "RUSTSENSE",
+        RectF::xywh(cx - 160.0, cy + 104.0, 320.0, 30.0),
+        FontKind::Title,
+        TEXT_PRIMARY,
+        TextAlign::Center,
+    );
+    gfx.draw_text(
+        &format!("v{}  •  Native Hardware Control", env!("CARGO_PKG_VERSION")),
+        RectF::xywh(cx - 160.0, cy + 132.0, 320.0, 20.0),
         FontKind::Small,
         TEXT_SECONDARY,
-        TextAlign::Left,
+        TextAlign::Center,
     );
-
-    let apps = state.installed_apps.clone();
-    let gap = 14.0;
-    let cols = 2usize;
-    let cw = (w - gap) / cols as f32;
-    let ch = 92.0;
-    let y0 = body.top + 72.0;
-
-    for (i, app) in apps.iter().enumerate() {
-        let col = (i % cols) as f32;
-        let row = (i / cols) as f32;
-        let cr = RectF::xywh(x + col * (cw + gap), y0 + row * (ch + gap), cw, ch);
-        gfx.draw_nitro_panel(cr, BG_PANEL, BORDER, false);
-
-        let badge = RectF::xywh(cr.left + 14.0, cr.top + 20.0, 50.0, 50.0);
-        let bc = match app.short_tag.as_str() {
-            "NV" => GREEN,
-            "DTS" => ORANGE,
-            "TM" => AMBER,
-            _ => BORDER_STRONG,
-        };
-        gfx.fill_rect(badge, BG_PANEL_ALT);
-        gfx.draw_rect(badge, bc, 1.4);
-        gfx.draw_text(&app.short_tag, badge, FontKind::ValueMd, TEXT_PRIMARY, TextAlign::Center);
-
-        gfx.draw_text(&app.label, RectF::xywh(badge.right + 14.0, cr.top + 18.0, cw - 170.0, 22.0), FontKind::BodySemi, TEXT_PRIMARY, TextAlign::Left);
-        gfx.draw_text(&app.description, RectF::xywh(badge.right + 14.0, cr.top + 42.0, cw - 170.0, 26.0), FontKind::Tiny, TEXT_SECONDARY, TextAlign::Left);
-
-        let lb = RectF::xywh(cr.right - 84.0, cr.top + 32.0, 70.0, 28.0);
-        draw_button(gfx, state, lb, "Launch", false, acc);
-        push_hit(state, lb, UiAction::LaunchLocalApp(i));
-    }
+    let bar = RectF::xywh(cx - 90.0, cy + 162.0, 180.0, 3.0);
+    gfx.fill_rect(bar, BG_PANEL_ALT);
+    gfx.fill_rect(RectF::xywh(bar.left, bar.top, bar.width() * 0.55, 3.0), ORANGE);
 }
 
 // ============================================================================
