@@ -5,44 +5,47 @@ use rustsense_core::{
 };
 use rustsense_fan::default_curves;
 
-pub const DEFAULT_WIDTH: i32 = 1050;
-pub const DEFAULT_HEIGHT: i32 = 680;
-pub const MIN_WIDTH: i32 = 860;
-pub const MIN_HEIGHT: i32 = 560;
+use crate::platform::{detect_installed_apps, volume_space_gb, LocalAppShortcut};
+
+pub const DEFAULT_WIDTH: i32 = 1180;
+pub const DEFAULT_HEIGHT: i32 = 700;
+pub const MIN_WIDTH: i32 = 980;
+pub const MIN_HEIGHT: i32 = 600;
 pub const COMPACT_WIDTH: i32 = 380;
 pub const COMPACT_HEIGHT: i32 = 420;
-pub const SIDEBAR_WIDTH: f32 = 176.0;
-pub const STATUS_BAR_HEIGHT: f32 = 24.0;
+pub const TOP_BAR_HEIGHT: f32 = 42.0;
+pub const RIGHT_SIDEBAR_WIDTH: f32 = 248.0;
+pub const STATUS_BAR_HEIGHT: f32 = 22.0;
 pub const MAX_HISTORY_SAMPLES: usize = 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Home,
     Scenario,
-    FanControl,
-    Monitoring,
     Settings,
-    SystemInfo,
+    Checkup,
+    Monitoring,
+    Apps,
 }
 
 impl Tab {
     pub const ALL: [Tab; 6] = [
         Self::Home,
         Self::Scenario,
-        Self::FanControl,
-        Self::Monitoring,
         Self::Settings,
-        Self::SystemInfo,
+        Self::Checkup,
+        Self::Monitoring,
+        Self::Apps,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
             Self::Scenario => "Scenario",
-            Self::FanControl => "Fan Control",
-            Self::Monitoring => "Monitoring",
             Self::Settings => "Personal Settings",
-            Self::SystemInfo => "System Information",
+            Self::Checkup => "Checkup",
+            Self::Monitoring => "Monitoring",
+            Self::Apps => "Apps",
         }
     }
 
@@ -52,6 +55,51 @@ impl Tab {
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|&t| t == self).unwrap_or(0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScenarioSubTab {
+    Mode,
+    FanControl,
+    Advanced,
+}
+
+impl ScenarioSubTab {
+    pub const ALL: [ScenarioSubTab; 3] = [Self::Mode, Self::FanControl, Self::Advanced];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mode => "Mode",
+            Self::FanControl => "Fan Control",
+            Self::Advanced => "Advanced Settings",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsCategory {
+    Battery,
+    Screen,
+    Keyboard,
+    System,
+}
+
+impl SettingsCategory {
+    pub const ALL: [SettingsCategory; 4] = [
+        Self::Battery,
+        Self::Screen,
+        Self::Keyboard,
+        Self::System,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Battery => "Battery & Charge",
+            Self::Screen => "Screen",
+            Self::Keyboard => "Keyboard",
+            Self::System => "System",
+        }
     }
 }
 
@@ -107,56 +155,6 @@ impl CurveEditState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HomeSecondaryVisibility {
-    pub ram: bool,
-    pub sys_temp: bool,
-    pub gpu_power: bool,
-    pub battery: bool,
-}
-
-impl Default for HomeSecondaryVisibility {
-    fn default() -> Self {
-        Self {
-            ram: true,
-            sys_temp: true,
-            gpu_power: true,
-            battery: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MetricVisibility {
-    pub cpu_temp: bool,
-    pub gpu_temp: bool,
-    pub sys_temp: bool,
-    pub cpu_usage: bool,
-    pub gpu_usage: bool,
-    pub ram_usage: bool,
-    pub cpu_rpm: bool,
-    pub gpu_rpm: bool,
-    pub cpu_clock: bool,
-    pub gpu_clock: bool,
-}
-
-impl Default for MetricVisibility {
-    fn default() -> Self {
-        Self {
-            cpu_temp: true,
-            gpu_temp: true,
-            sys_temp: true,
-            cpu_usage: true,
-            gpu_usage: true,
-            ram_usage: true,
-            cpu_rpm: true,
-            gpu_rpm: true,
-            cpu_clock: false,
-            gpu_clock: false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct RectF {
     pub left: f32,
@@ -166,6 +164,7 @@ pub struct RectF {
 }
 
 impl RectF {
+    #[allow(dead_code)]
     pub fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
         Self { left, top, right, bottom }
     }
@@ -188,13 +187,16 @@ impl RectF {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum UiAction {
     SelectTab(Tab),
-    FocusMonitoring { focus: &'static str },
+    SelectScenarioSubTab(ScenarioSubTab),
+    SelectSettingsCategory(SettingsCategory),
+    ToggleSidebar,
     ToggleCompact,
-    ToggleHomeThermal,
-    ToggleHomeSecondary(&'static str),
+    ToggleHomeDial,
     ApplyProfile(String),
+    CycleActiveProfile,
     CreateCustomProfile,
     DuplicateProfile(String),
     CycleProfilePerf(String),
@@ -214,11 +216,8 @@ pub enum UiAction {
     ApplyActiveCurve,
     ClearFanCurve,
     SelectTimeWindow(TimeWindow),
-    ZoomIn,
-    ZoomOut,
     TogglePauseHistory,
     ClearHistory,
-    ToggleMetric(&'static str),
     ExportCsv,
     ToggleBacklight30s,
     ToggleStickyKey,
@@ -233,7 +232,10 @@ pub enum UiAction {
     SetAccentTheme(AccentTheme),
     CycleLogLevel,
     RunCheckup,
+    CheckComponent(&'static str),
     RefreshMetadata,
+    CheckUpdate,
+    LaunchLocalApp(usize),
     ReconnectService,
     DragCpuSlider,
     DragGpuSlider,
@@ -255,19 +257,19 @@ pub enum DragTarget {
 
 pub struct AppState {
     pub active_tab: Tab,
+    pub scenario_subtab: ScenarioSubTab,
+    pub settings_cat: SettingsCategory,
+    pub sidebar_collapsed: bool,
+    pub home_dial_is_gpu: bool,
     pub settings: AppSettings,
     pub is_mock: bool,
     pub service_connected: bool,
     pub service_version: String,
     pub capabilities: CapabilityReport,
     pub latest: Option<TelemetrySnapshot>,
-    /// Compact fixed-size points (~60 B each, capped at 3600 = 1 hour / ~216 KB).
     pub history: Vec<TelemetryPoint>,
     pub history_paused: bool,
     pub time_window: TimeWindow,
-    pub zoom_divisor: usize,
-    pub home_thermal_expanded: bool,
-    pub home_secondary: HomeSecondaryVisibility,
     pub fan_state: FanControlState,
     pub active_curve: FanCurve,
     pub saved_curve: FanCurve,
@@ -281,7 +283,12 @@ pub struct AppState {
     pub profiles: Vec<ProfilePayload>,
     pub system_info: SystemInfo,
     pub checkup: Vec<CheckupEntry>,
-    pub metrics: MetricVisibility,
+    pub last_check_battery: Option<String>,
+    pub last_check_storage: Option<String>,
+    pub last_check_ram: Option<String>,
+    pub system_drive_space: Option<(f64, f64)>,
+    pub update_status: String,
+    pub installed_apps: Vec<LocalAppShortcut>,
     pub status_message: String,
     pub error_message: Option<String>,
     pub hover_point: Option<(f32, f32)>,
@@ -297,6 +304,10 @@ impl AppState {
         let curve = default_curves()[1].clone();
         Self {
             active_tab: Tab::Home,
+            scenario_subtab: ScenarioSubTab::Mode,
+            settings_cat: SettingsCategory::Battery,
+            sidebar_collapsed: false,
+            home_dial_is_gpu: false,
             settings,
             is_mock,
             service_connected: false,
@@ -306,9 +317,6 @@ impl AppState {
             history: Vec::with_capacity(300),
             history_paused: false,
             time_window: TimeWindow::FiveMin,
-            zoom_divisor: 1,
-            home_thermal_expanded: true,
-            home_secondary: HomeSecondaryVisibility::default(),
             fan_state: FanControlState::default(),
             active_curve: curve.clone(),
             saved_curve: curve,
@@ -322,13 +330,18 @@ impl AppState {
             profiles: Vec::new(),
             system_info: SystemInfo::default(),
             checkup: Vec::new(),
-            metrics: MetricVisibility::default(),
+            last_check_battery: None,
+            last_check_storage: None,
+            last_check_ram: None,
+            system_drive_space: volume_space_gb("C:\\"),
+            update_status: "No items to update".to_string(),
+            installed_apps: detect_installed_apps(),
             status_message: "Connecting to RustSense service...".to_string(),
             error_message: None,
             hover_point: None,
             monitoring_chart_bounds: None,
             fan_curve_plot_bounds: None,
-            hitboxes: Vec::with_capacity(96),
+            hitboxes: Vec::with_capacity(128),
             active_drag: None,
             next_custom_idx: 1,
         }
@@ -348,13 +361,13 @@ impl AppState {
     }
 
     pub fn visible_history(&self) -> &[TelemetryPoint] {
-        let desired = (self.time_window.samples() / self.zoom_divisor.max(1)).max(10);
+        let desired = self.time_window.samples();
         let len = self.history.len();
         let start = len.saturating_sub(desired);
         &self.history[start..]
     }
 
-    /// Computes explicit sensor validity state based on sample age.
+    #[allow(dead_code)]
     pub fn sensor_validity(&self, present: bool) -> SensorValidity {
         if !present {
             return SensorValidity::Unavailable;
@@ -377,15 +390,44 @@ impl AppState {
     pub fn format_temp(&self, temp_c: Option<f32>) -> String {
         match temp_c {
             Some(t) => self.settings.temperature_unit.format(t),
-            None => "N/A".to_string(),
+            None => "--".to_string(),
         }
     }
 
-    pub fn accent_rgb(&self) -> (u8, u8, u8) {
-        self.settings.accent_theme.rgb()
+    pub fn format_temp_num(&self, temp_c: Option<f32>) -> String {
+        match temp_c {
+            Some(t) => format!("{:.0}", self.settings.temperature_unit.convert(t)),
+            None => "--".to_string(),
+        }
     }
 
-    /// Enforces monotonic temperature ordering (`>= 3°C` separation) and safe speed floor (`30–100%`).
+    #[allow(dead_code)]
+    pub fn active_profile_mode_label(&self) -> &str {
+        self.profiles
+            .iter()
+            .find(|p| p.name == self.active_profile)
+            .map(|p| p.performance_mode.label())
+            .unwrap_or("Balanced")
+    }
+
+    pub fn active_power_plan_mode(&self) -> PerformanceMode {
+        if let Some(p) = self.power_plans.iter().find(|p| p.active) {
+            let n = p.name.to_lowercase();
+            if n.contains("ultimate") {
+                return PerformanceMode::Turbo;
+            } else if n.contains("high") || n.contains("perf") {
+                return PerformanceMode::Performance;
+            } else if n.contains("saver") || n.contains("quiet") {
+                return PerformanceMode::Quiet;
+            }
+        }
+        self.profiles
+            .iter()
+            .find(|p| p.name == self.active_profile)
+            .map(|p| p.performance_mode)
+            .unwrap_or(PerformanceMode::Balanced)
+    }
+
     pub fn enforce_curve_monotonic(&mut self, edited_idx: usize) {
         let len = self.active_curve.points.len();
         if len == 0 {
@@ -443,15 +485,23 @@ impl AppState {
         self.curve_edit_state = CurveEditState::Pending;
     }
 
+    pub fn stamp_now(&self) -> String {
+        let secs = (now_epoch_ms() / 1000) % 86_400;
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        format!("{h:02}:{m:02}:{s:02} UTC")
+    }
+
     pub fn export_history_csv(&self) -> String {
         let mut out = String::from(
-            "timestamp_ms,cpu_temp_c,gpu_temp_c,sys_temp_c,cpu_usage_pct,gpu_usage_pct,ram_usage_pct,cpu_fan_rpm,gpu_fan_rpm,cpu_clock_mhz,gpu_clock_mhz,gpu_power_w\n",
+            "timestamp_ms,cpu_temp_c,gpu_temp_c,sys_temp_c,cpu_usage_pct,gpu_usage_pct,ram_usage_pct,cpu_fan_rpm,gpu_fan_rpm,cpu_clock_mhz,gpu_clock_mhz,gpu_power_w,wifi_down_kbps,wifi_up_kbps,eth_down_kbps,eth_up_kbps\n",
         );
         let fmt_f = |v: Option<f32>| v.map_or(String::new(), |x| format!("{x:.1}"));
         let fmt_u = |v: Option<u32>| v.map_or(String::new(), |x| x.to_string());
         for p in &self.history {
             out.push_str(&format!(
-                "{},{},{},{},{:.1},{},{:.1},{},{},{},{},{}\n",
+                "{},{},{},{},{:.1},{},{:.1},{},{},{},{},{},{:.1},{:.1},{:.1},{:.1}\n",
                 p.timestamp_ms,
                 fmt_f(p.cpu_temp_c),
                 fmt_f(p.gpu_temp_c),
@@ -464,6 +514,10 @@ impl AppState {
                 fmt_f(p.cpu_clock_mhz),
                 fmt_f(p.gpu_clock_mhz),
                 fmt_f(p.gpu_power_w),
+                p.wifi_down_kbps,
+                p.wifi_up_kbps,
+                p.eth_down_kbps,
+                p.eth_up_kbps,
             ));
         }
         out

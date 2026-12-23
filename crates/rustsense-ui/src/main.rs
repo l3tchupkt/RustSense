@@ -20,7 +20,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_TAB,
+    ReleaseCapture, SetCapture, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_F9, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
@@ -34,14 +34,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::gfx::GfxContext;
 use crate::ipc_worker::{IpcWorker, ServiceCommand};
 use crate::platform::{
-    add_tray_icon, enable_dark_titlebar, enable_per_monitor_dpi, remove_tray_icon,
-    set_launch_at_startup, show_tray_menu, window_dpi_scale, TRAY_CMD_AUTO_FAN, TRAY_CMD_EXIT,
-    TRAY_CMD_PROFILE_GAMING, TRAY_CMD_PROFILE_QUIET, TRAY_CMD_SHOW, WM_APP_STATE_UPDATED,
-    WM_APP_TRAYICON,
+    add_tray_icon, enable_dark_titlebar, enable_per_monitor_dpi, launch_local_app,
+    remove_tray_icon, set_launch_at_startup, show_tray_menu, volume_space_gb, window_dpi_scale,
+    TRAY_CMD_AUTO_FAN, TRAY_CMD_EXIT, TRAY_CMD_PROFILE_GAMING, TRAY_CMD_PROFILE_QUIET,
+    TRAY_CMD_SHOW, WM_APP_STATE_UPDATED, WM_APP_TRAYICON,
 };
 use crate::state::{
-    AppState, CurveEditState, DragTarget, Tab, UiAction, COMPACT_HEIGHT, COMPACT_WIDTH,
-    DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, SIDEBAR_WIDTH,
+    AppState, CurveEditState, DragTarget, ScenarioSubTab, Tab, UiAction, COMPACT_HEIGHT,
+    COMPACT_WIDTH, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, TOP_BAR_HEIGHT,
 };
 
 struct WindowRuntime {
@@ -183,7 +183,7 @@ fn main() {
 }
 
 fn invalidate_content_only(hwnd: HWND, scale: f32, compact: bool) {
-    // SAFETY: Valid live window handle; skips redrawing static sidebar on telemetry ticks.
+    // SAFETY: Valid live window handle; skips redrawing the static top nav bar on telemetry ticks.
     unsafe {
         if compact {
             let _ = InvalidateRect(hwnd, None, false);
@@ -192,8 +192,8 @@ fn invalidate_content_only(hwnd: HWND, scale: f32, compact: bool) {
         let mut cr = RECT::default();
         let _ = GetClientRect(hwnd, &mut cr);
         let dirty = RECT {
-            left: (SIDEBAR_WIDTH * scale) as i32,
-            top: 0,
+            left: 0,
+            top: (TOP_BAR_HEIGHT * scale) as i32,
             right: cr.right,
             bottom: cr.bottom,
         };
@@ -289,7 +289,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LRESULT(0)
         }
         WM_APP_STATE_UPDATED => {
-            // Partial invalidation: skip redraw when hidden or on static Settings page
+            // Partial invalidation: skip redraw on static Apps/Settings pages when sidebar is collapsed
             RUNTIME.with(|slot| {
                 if let Some(rt) = slot.borrow().as_ref() {
                     let (should_draw, compact) = rt
@@ -298,8 +298,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         .map(|s| {
                             let dynamic_tab = matches!(
                                 s.active_tab,
-                                Tab::Home | Tab::FanControl | Tab::Monitoring | Tab::Scenario
-                            ) || s.settings.compact_mode;
+                                Tab::Home | Tab::Scenario | Tab::Monitoring | Tab::Checkup
+                            ) || !s.sidebar_collapsed
+                                || s.settings.compact_mode;
                             (dynamic_tab || !s.service_connected, s.settings.compact_mode)
                         })
                         .unwrap_or((true, false));
@@ -483,13 +484,21 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     } else if vk == VK_2.0 {
                         Some(Tab::Scenario)
                     } else if vk == VK_3.0 {
-                        Some(Tab::FanControl)
-                    } else if vk == VK_4.0 {
-                        Some(Tab::Monitoring)
-                    } else if vk == VK_5.0 {
                         Some(Tab::Settings)
+                    } else if vk == VK_4.0 {
+                        Some(Tab::Checkup)
+                    } else if vk == VK_5.0 {
+                        Some(Tab::Monitoring)
                     } else if vk == VK_6.0 {
-                        Some(Tab::SystemInfo)
+                        Some(Tab::Apps)
+                    } else if vk == VK_F9.0 {
+                        if let Ok(mut st) = rt.state.lock() {
+                            st.sidebar_collapsed = !st.sidebar_collapsed;
+                        }
+                        unsafe {
+                            let _ = InvalidateRect(hwnd, None, false);
+                        }
+                        None
                     } else if vk == VK_TAB.0 {
                         rt.state
                             .lock()
@@ -550,9 +559,8 @@ fn switch_tab(rt: &WindowRuntime, tab: Tab) {
         st.active_tab = tab;
     }
     let mode = match tab {
-        Tab::Monitoring | Tab::FanControl => SamplingMode::Normal,
-        Tab::Settings | Tab::SystemInfo => SamplingMode::Background,
-        _ => SamplingMode::Normal,
+        Tab::Monitoring | Tab::Scenario | Tab::Home => SamplingMode::Normal,
+        Tab::Settings | Tab::Checkup | Tab::Apps => SamplingMode::Background,
     };
     rt.worker.send(ServiceCommand::SetSamplingMode(mode));
 }
@@ -588,50 +596,46 @@ fn apply_drag(st: &mut AppState, drag: &DragTarget, x: f32, y: f32) {
 fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
     match action {
         UiAction::SelectTab(tab) => switch_tab(rt, tab),
-        UiAction::FocusMonitoring { focus } => {
+        UiAction::SelectScenarioSubTab(sub) => {
             if let Ok(mut st) = rt.state.lock() {
-                match focus {
-                    "cpu" => {
-                        st.metrics.cpu_temp = true;
-                        st.metrics.cpu_usage = true;
-                        st.metrics.cpu_clock = true;
-                        st.metrics.gpu_clock = false;
-                    }
-                    "gpu" => {
-                        st.metrics.gpu_temp = true;
-                        st.metrics.gpu_usage = true;
-                        st.metrics.gpu_clock = true;
-                        st.metrics.cpu_clock = false;
-                    }
-                    "thermal" => {
-                        st.metrics.cpu_temp = true;
-                        st.metrics.gpu_temp = true;
-                        st.metrics.sys_temp = true;
-                        st.metrics.cpu_clock = false;
-                        st.metrics.gpu_clock = false;
-                    }
-                    "ram" => {
-                        st.metrics.ram_usage = true;
-                    }
-                    _ => {}
-                }
+                st.active_tab = Tab::Scenario;
+                st.scenario_subtab = sub;
             }
-            switch_tab(rt, Tab::Monitoring);
+            let mode = match sub {
+                ScenarioSubTab::FanControl => SamplingMode::Normal,
+                _ => SamplingMode::Normal,
+            };
+            rt.worker.send(ServiceCommand::SetSamplingMode(mode));
         }
-        UiAction::ToggleHomeThermal => {
+        UiAction::SelectSettingsCategory(cat) => {
             if let Ok(mut st) = rt.state.lock() {
-                st.home_thermal_expanded = !st.home_thermal_expanded;
+                st.settings_cat = cat;
             }
         }
-        UiAction::ToggleHomeSecondary(id) => {
+        UiAction::ToggleSidebar => {
             if let Ok(mut st) = rt.state.lock() {
-                match id {
-                    "ram" => st.home_secondary.ram = !st.home_secondary.ram,
-                    "sys" => st.home_secondary.sys_temp = !st.home_secondary.sys_temp,
-                    "pwr" => st.home_secondary.gpu_power = !st.home_secondary.gpu_power,
-                    "batt" => st.home_secondary.battery = !st.home_secondary.battery,
-                    _ => {}
+                st.sidebar_collapsed = !st.sidebar_collapsed;
+            }
+        }
+        UiAction::ToggleHomeDial => {
+            if let Ok(mut st) = rt.state.lock() {
+                st.home_dial_is_gpu = !st.home_dial_is_gpu;
+            }
+        }
+        UiAction::CycleActiveProfile => {
+            let next_name = rt.state.lock().ok().and_then(|st| {
+                if st.profiles.is_empty() {
+                    return None;
                 }
+                let idx = st
+                    .profiles
+                    .iter()
+                    .position(|p| p.name == st.active_profile)
+                    .unwrap_or(0);
+                Some(st.profiles[(idx + 1) % st.profiles.len()].name.clone())
+            });
+            if let Some(name) = next_name {
+                rt.worker.send(ServiceCommand::ApplyProfile(name));
             }
         }
         UiAction::ToggleCompact => {
@@ -792,17 +796,6 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
         UiAction::SelectTimeWindow(w) => {
             if let Ok(mut st) = rt.state.lock() {
                 st.time_window = w;
-                st.zoom_divisor = 1;
-            }
-        }
-        UiAction::ZoomIn => {
-            if let Ok(mut st) = rt.state.lock() {
-                st.zoom_divisor = (st.zoom_divisor * 2).min(8);
-            }
-        }
-        UiAction::ZoomOut => {
-            if let Ok(mut st) = rt.state.lock() {
-                st.zoom_divisor = (st.zoom_divisor / 2).max(1);
             }
         }
         UiAction::TogglePauseHistory => {
@@ -816,23 +809,6 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
             }
         }
         UiAction::ClearHistory => rt.worker.send(ServiceCommand::ClearHistory),
-        UiAction::ToggleMetric(id) => {
-            if let Ok(mut st) = rt.state.lock() {
-                match id {
-                    "cpu_temp" => st.metrics.cpu_temp = !st.metrics.cpu_temp,
-                    "gpu_temp" => st.metrics.gpu_temp = !st.metrics.gpu_temp,
-                    "sys_temp" => st.metrics.sys_temp = !st.metrics.sys_temp,
-                    "cpu_usage" => st.metrics.cpu_usage = !st.metrics.cpu_usage,
-                    "gpu_usage" => st.metrics.gpu_usage = !st.metrics.gpu_usage,
-                    "ram_usage" => st.metrics.ram_usage = !st.metrics.ram_usage,
-                    "cpu_rpm" => st.metrics.cpu_rpm = !st.metrics.cpu_rpm,
-                    "gpu_rpm" => st.metrics.gpu_rpm = !st.metrics.gpu_rpm,
-                    "cpu_clock" => st.metrics.cpu_clock = !st.metrics.cpu_clock,
-                    "gpu_clock" => st.metrics.gpu_clock = !st.metrics.gpu_clock,
-                    _ => {}
-                }
-            }
-        }
         UiAction::ExportCsv => {
             if let Ok(mut st) = rt.state.lock() {
                 let path = std::env::temp_dir().join("rustsense_telemetry.csv");
@@ -930,7 +906,48 @@ fn handle_action(hwnd: HWND, rt: &mut WindowRuntime, action: UiAction) {
                 st.status_message = format!("Log level saved ({}) — applies on restart", st.settings.log_level);
             }
         }
-        UiAction::RunCheckup => rt.worker.send(ServiceCommand::RunCheckup),
+        UiAction::RunCheckup => {
+            if let Ok(mut st) = rt.state.lock() {
+                let ts = st.stamp_now();
+                st.last_check_battery = Some(ts.clone());
+                st.last_check_storage = Some(ts.clone());
+                st.last_check_ram = Some(ts);
+                st.system_drive_space = volume_space_gb("C:\\");
+            }
+            rt.worker.send(ServiceCommand::RunCheckup);
+        }
+        UiAction::CheckComponent(comp) => {
+            if let Ok(mut st) = rt.state.lock() {
+                let ts = st.stamp_now();
+                match comp {
+                    "battery" => st.last_check_battery = Some(ts),
+                    "storage" => {
+                        st.system_drive_space = volume_space_gb("C:\\");
+                        st.last_check_storage = Some(ts);
+                    }
+                    "ram" => st.last_check_ram = Some(ts),
+                    _ => {}
+                }
+                st.status_message = format!("Checked {comp} status");
+            }
+            rt.worker.send(ServiceCommand::RunCheckup);
+        }
+        UiAction::CheckUpdate => {
+            if let Ok(mut st) = rt.state.lock() {
+                let ts = st.stamp_now();
+                st.update_status = format!("Local build v{} ({ts})", env!("CARGO_PKG_VERSION"));
+                st.status_message = "No remote update feed configured (local-only mode)".into();
+            }
+        }
+        UiAction::LaunchLocalApp(idx) => {
+            let app = rt.state.lock().ok().and_then(|st| st.installed_apps.get(idx).cloned());
+            if let Some(a) = app {
+                launch_local_app(&a.target, &a.args);
+                if let Ok(mut st) = rt.state.lock() {
+                    st.status_message = format!("Launched {}", a.label);
+                }
+            }
+        }
         UiAction::RefreshMetadata => rt.worker.send(ServiceCommand::RefreshMetadata),
         UiAction::ReconnectService => rt.worker.send(ServiceCommand::ReconnectNow),
         UiAction::DragCpuSlider | UiAction::DragGpuSlider | UiAction::DragCurvePoint(_) => {}

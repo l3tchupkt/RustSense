@@ -177,3 +177,133 @@ pub fn notify_hwnd(hwnd_raw: isize) {
     }
 }
 
+/// Real free/total capacity for a Windows volume (e.g. `"C:\\"`) via `GetDiskFreeSpaceExW`.
+pub fn volume_space_gb(root: &str) -> Option<(f64, f64)> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = root.encode_utf16().chain(Some(0)).collect();
+    let mut free_avail = 0u64;
+    let mut total = 0u64;
+    let mut total_free = 0u64;
+    // SAFETY: Valid null-terminated UTF-16 volume path and stack u64 outputs.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(wide.as_ptr()),
+            Some(&mut free_avail),
+            Some(&mut total),
+            Some(&mut total_free),
+        )
+    };
+    if ok.is_err() || total == 0 {
+        return None;
+    }
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    Some((free_avail as f64 / GB, total as f64 / GB))
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalAppShortcut {
+    pub label: String,
+    pub short_tag: String,
+    pub description: String,
+    pub target: String,
+    pub args: String,
+}
+
+/// Discovers ONLY genuinely installed local hardware/system utilities.
+pub fn detect_installed_apps() -> Vec<LocalAppShortcut> {
+    let mut apps = Vec::new();
+    let check_exe = |path: &str| std::path::Path::new(path).exists();
+
+    let nv_app = r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe";
+    let nv_gfe = r"C:\Program Files\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe";
+    let nv_cp = r"C:\Windows\System32\nvcplui.exe";
+    if check_exe(nv_app) {
+        apps.push(LocalAppShortcut {
+            label: "NVIDIA App".into(),
+            short_tag: "NV".into(),
+            description: "Installed GPU driver & performance utility".into(),
+            target: nv_app.into(),
+            args: String::new(),
+        });
+    } else if check_exe(nv_gfe) {
+        apps.push(LocalAppShortcut {
+            label: "GeForce Experience".into(),
+            short_tag: "NV".into(),
+            description: "Installed NVIDIA GPU utility".into(),
+            target: nv_gfe.into(),
+            args: String::new(),
+        });
+    } else if check_exe(nv_cp) {
+        apps.push(LocalAppShortcut {
+            label: "NVIDIA Control Panel".into(),
+            short_tag: "NV".into(),
+            description: "NVIDIA display & 3D driver settings".into(),
+            target: nv_cp.into(),
+            args: String::new(),
+        });
+    }
+
+    if check_exe(r"C:\Windows\System32\DTS\PC\APO4x\DtsApo4Service.exe") {
+        apps.push(LocalAppShortcut {
+            label: "Sound Settings".into(),
+            short_tag: "DTS".into(),
+            description: "Windows audio & DTS APO4 device output".into(),
+            target: "ms-settings:sound".into(),
+            args: String::new(),
+        });
+    }
+
+    let tm = r"C:\Windows\System32\Taskmgr.exe";
+    if check_exe(tm) {
+        apps.push(LocalAppShortcut {
+            label: "Task Manager".into(),
+            short_tag: "TM".into(),
+            description: "Windows processes & performance monitor".into(),
+            target: tm.into(),
+            args: String::new(),
+        });
+    }
+
+    let dev = r"C:\Windows\System32\devmgmt.msc";
+    if check_exe(dev) {
+        apps.push(LocalAppShortcut {
+            label: "Device Manager".into(),
+            short_tag: "DM".into(),
+            description: "Inspect hardware drivers & PCI devices".into(),
+            target: dev.into(),
+            args: String::new(),
+        });
+    }
+
+    let pwr = r"C:\Windows\System32\powercfg.cpl";
+    if check_exe(pwr) {
+        apps.push(LocalAppShortcut {
+            label: "Power Options".into(),
+            short_tag: "PWR".into(),
+            description: "Windows power scheme configuration".into(),
+            target: pwr.into(),
+            args: String::new(),
+        });
+    }
+
+    apps
+}
+
+pub fn launch_local_app(target: &str, args: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let t: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+    let a: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: Standard ShellExecuteW launch of user-selected local system utility.
+    unsafe {
+        let _ = ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            PCWSTR(t.as_ptr()),
+            if args.is_empty() { PCWSTR::null() } else { PCWSTR(a.as_ptr()) },
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+

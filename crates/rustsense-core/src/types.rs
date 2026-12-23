@@ -484,6 +484,10 @@ pub struct TelemetryPoint {
     pub cpu_clock_mhz: Option<f32>,
     pub gpu_clock_mhz: Option<f32>,
     pub gpu_power_w: Option<f32>,
+    pub wifi_down_kbps: f32,
+    pub wifi_up_kbps: f32,
+    pub eth_down_kbps: f32,
+    pub eth_up_kbps: f32,
 }
 
 impl TelemetryPoint {
@@ -501,6 +505,10 @@ impl TelemetryPoint {
             cpu_clock_mhz: s.cpu_freq_mhz,
             gpu_clock_mhz: s.gpu.as_ref().and_then(|g| g.clock_mhz.map(|c| c as f32)),
             gpu_power_w: s.gpu.as_ref().and_then(|g| g.power_watts),
+            wifi_down_kbps: s.wifi_down_kbps,
+            wifi_up_kbps: s.wifi_up_kbps,
+            eth_down_kbps: s.eth_down_kbps,
+            eth_up_kbps: s.eth_up_kbps,
         }
     }
 }

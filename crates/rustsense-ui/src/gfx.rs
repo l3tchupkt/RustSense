@@ -1,13 +1,14 @@
-//! Lightweight Direct2D (Software/CPU) + DirectWrite rendering layer.
+//! Lightweight Direct2D (Software/CPU) + DirectWrite rendering layer styled after
+//! the dark burnt-umber / Nitro-orange hardware-control aesthetic.
 //!
-//! Explicitly selects `D2D1_RENDER_TARGET_TYPE_SOFTWARE` to avoid loading OpenGL/Vulkan/D3D
-//! shader compiler DLLs (~100+ MB) and to prevent waking the RTX 5050 dGPU on battery.
+//! Uses `D2D1_RENDER_TARGET_TYPE_SOFTWARE` to avoid loading OpenGL/Vulkan/D3D shader
+//! compiler DLLs and to avoid waking the RTX 5050 dGPU on battery.
 
 use windows::core::{w, Interface};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
-    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
@@ -22,7 +23,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
@@ -50,21 +51,25 @@ impl Rgb {
     }
 }
 
-// Flat, industrial dark palette (no gradients, minimal contrast)
-pub const BG_CANVAS: Rgb = Rgb::new(17, 19, 23);
-pub const BG_SIDEBAR: Rgb = Rgb::new(22, 25, 31);
-pub const BG_PANEL: Rgb = Rgb::new(23, 27, 34);
-pub const BG_CONTROL: Rgb = Rgb::new(31, 36, 46);
-pub const BG_CONTROL_HOVER: Rgb = Rgb::new(41, 48, 61);
-pub const BORDER: Rgb = Rgb::new(40, 46, 58);
-pub const BORDER_STRONG: Rgb = Rgb::new(56, 65, 82);
-pub const TEXT_PRIMARY: Rgb = Rgb::new(232, 236, 242);
-pub const TEXT_SECONDARY: Rgb = Rgb::new(139, 149, 165);
-pub const TEXT_MUTED: Rgb = Rgb::new(90, 100, 117);
-pub const BLUE: Rgb = Rgb::new(59, 130, 246);
-pub const GREEN: Rgb = Rgb::new(34, 197, 94);
-pub const AMBER: Rgb = Rgb::new(234, 179, 8);
-pub const RED: Rgb = Rgb::new(217, 56, 41);
+// Restrained Nitro-inspired dark burnt-umber / orange / crimson palette
+pub const BG_CANVAS: Rgb = Rgb::new(14, 7, 5);
+pub const BG_NAV: Rgb = Rgb::new(9, 5, 4);
+pub const BG_PANEL: Rgb = Rgb::new(20, 10, 6);
+pub const BG_PANEL_ALT: Rgb = Rgb::new(30, 14, 8);
+pub const BG_SIDEBAR: Rgb = Rgb::new(43, 18, 9);
+pub const BG_SIDEBAR_CARD: Rgb = Rgb::new(24, 10, 5);
+pub const BG_CONTROL: Rgb = Rgb::new(38, 17, 10);
+pub const BG_CONTROL_HOVER: Rgb = Rgb::new(56, 25, 13);
+pub const BORDER: Rgb = Rgb::new(78, 36, 17);
+pub const BORDER_STRONG: Rgb = Rgb::new(146, 63, 26);
+pub const ORANGE: Rgb = Rgb::new(232, 99, 26);
+pub const ORANGE_DEEP: Rgb = Rgb::new(196, 72, 18);
+pub const AMBER: Rgb = Rgb::new(232, 154, 42);
+pub const CRIMSON: Rgb = Rgb::new(224, 42, 38);
+pub const GREEN: Rgb = Rgb::new(46, 189, 106);
+pub const TEXT_PRIMARY: Rgb = Rgb::new(244, 238, 233);
+pub const TEXT_SECONDARY: Rgb = Rgb::new(178, 156, 144);
+pub const TEXT_MUTED: Rgb = Rgb::new(124, 102, 92);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextAlign {
@@ -82,6 +87,8 @@ pub enum FontKind {
     BodySemi,
     Small,
     Tiny,
+    TinyWrap,
+    ValueXl,
     ValueLg,
     ValueMd,
 }
@@ -97,6 +104,8 @@ pub struct GfxContext {
     f_body_semi: IDWriteTextFormat,
     f_small: IDWriteTextFormat,
     f_tiny: IDWriteTextFormat,
+    f_tiny_wrap: IDWriteTextFormat,
+    f_value_xl: IDWriteTextFormat,
     f_value_lg: IDWriteTextFormat,
     f_value_md: IDWriteTextFormat,
     utf16_scratch: Vec<u16>,
@@ -105,10 +114,8 @@ pub struct GfxContext {
 
 impl GfxContext {
     pub fn new() -> windows::core::Result<Self> {
-        // SAFETY: Standard Direct2D and DirectWrite factory creation (COM-independent).
         unsafe {
-            let d2d: ID2D1Factory =
-                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
 
             let mk = |size: f32, weight| -> windows::core::Result<IDWriteTextFormat> {
@@ -126,29 +133,25 @@ impl GfxContext {
                 Ok(fmt)
             };
 
-            let f_brand = mk(15.0, DWRITE_FONT_WEIGHT_BOLD)?;
-            let f_title = mk(18.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let f_section = mk(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let f_body = mk(12.5, DWRITE_FONT_WEIGHT_NORMAL)?;
-            let f_body_semi = mk(12.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let f_small = mk(11.5, DWRITE_FONT_WEIGHT_NORMAL)?;
-            let f_tiny = mk(10.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-            let f_value_lg = mk(24.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let f_value_md = mk(17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-
             Ok(Self {
                 d2d,
                 rt: None,
                 brush: None,
-                f_brand,
-                f_title,
-                f_section,
-                f_body,
-                f_body_semi,
-                f_small,
-                f_tiny,
-                f_value_lg,
-                f_value_md,
+                f_brand: mk(14.5, DWRITE_FONT_WEIGHT_BOLD)?,
+                f_title: mk(16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                f_section: mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                f_body: mk(12.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+                f_body_semi: mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                f_small: mk(11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+                f_tiny: mk(9.8, DWRITE_FONT_WEIGHT_NORMAL)?,
+                f_tiny_wrap: {
+                    let f = mk(9.8, DWRITE_FONT_WEIGHT_NORMAL)?;
+                    f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                    f
+                },
+                f_value_xl: mk(30.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                f_value_lg: mk(23.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+                f_value_md: mk(16.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
                 utf16_scratch: Vec::with_capacity(256),
                 pts_scratch: Vec::with_capacity(512),
             })
@@ -172,13 +175,9 @@ impl GfxContext {
         };
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd,
-            pixelSize: D2D_SIZE_U {
-                width: width_px.max(1),
-                height: height_px.max(1),
-            },
+            pixelSize: D2D_SIZE_U { width: width_px.max(1), height: height_px.max(1) },
             presentOptions: D2D1_PRESENT_OPTIONS_NONE,
         };
-        // SAFETY: Valid live HWND and properly initialized descriptor structs.
         unsafe {
             let rt = self.d2d.CreateHwndRenderTarget(&rt_props, &hwnd_props)?;
             let base: ID2D1RenderTarget = rt.cast()?;
@@ -191,11 +190,7 @@ impl GfxContext {
 
     pub fn resize(&self, width_px: u32, height_px: u32) {
         if let Some(rt) = &self.rt {
-            let size = D2D_SIZE_U {
-                width: width_px.max(1),
-                height: height_px.max(1),
-            };
-            // SAFETY: Valid live render target.
+            let size = D2D_SIZE_U { width: width_px.max(1), height: height_px.max(1) };
             unsafe {
                 let _ = rt.Resize(&size);
             }
@@ -204,7 +199,6 @@ impl GfxContext {
 
     pub fn set_dpi(&self, dpi: f32) {
         if let Some(rt) = &self.rt {
-            // SAFETY: Valid live render target.
             unsafe {
                 rt.SetDpi(dpi, dpi);
             }
@@ -217,10 +211,7 @@ impl GfxContext {
     }
 
     pub fn begin_draw(&self) -> bool {
-        let Some(rt) = &self.rt else {
-            return false;
-        };
-        // SAFETY: Paired with `end_draw`.
+        let Some(rt) = &self.rt else { return false };
         unsafe {
             rt.BeginDraw();
             rt.Clear(Some(&BG_CANVAS.to_d2d(1.0)));
@@ -229,10 +220,7 @@ impl GfxContext {
     }
 
     pub fn end_draw(&mut self) -> bool {
-        let Some(rt) = &self.rt else {
-            return true;
-        };
-        // SAFETY: Paired with `begin_draw`.
+        let Some(rt) = &self.rt else { return true };
         let res = unsafe { rt.EndDraw(None, None) };
         if res.is_err() {
             self.discard_target();
@@ -242,23 +230,21 @@ impl GfxContext {
     }
 
     pub fn fill_rect(&self, rect: RectF, color: Rgb) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
+        self.fill_rect_a(rect, color, 1.0);
+    }
+
+    pub fn fill_rect_a(&self, rect: RectF, color: Rgb, alpha: f32) {
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
         let r = d2d_rect(rect);
-        // SAFETY: Valid render target & reused brush.
         unsafe {
-            b.SetColor(&color.to_d2d(1.0));
+            b.SetColor(&color.to_d2d(alpha));
             rt.FillRectangle(&r, b);
         }
     }
 
     pub fn draw_rect(&self, rect: RectF, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
         let r = d2d_rect(rect);
-        // SAFETY: Valid render target & reused brush.
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
             rt.DrawRectangle(&r, b, width, None);
@@ -266,15 +252,8 @@ impl GfxContext {
     }
 
     pub fn fill_round_rect(&self, rect: RectF, radius: f32, color: Rgb) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
-        let rr = D2D1_ROUNDED_RECT {
-            rect: d2d_rect(rect),
-            radiusX: radius,
-            radiusY: radius,
-        };
-        // SAFETY: Valid render target & reused brush.
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(rect), radiusX: radius, radiusY: radius };
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
             rt.FillRoundedRectangle(&rr, b);
@@ -282,15 +261,8 @@ impl GfxContext {
     }
 
     pub fn draw_round_rect(&self, rect: RectF, radius: f32, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
-        let rr = D2D1_ROUNDED_RECT {
-            rect: d2d_rect(rect),
-            radiusX: radius,
-            radiusY: radius,
-        };
-        // SAFETY: Valid render target & reused brush.
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let rr = D2D1_ROUNDED_RECT { rect: d2d_rect(rect), radiusX: radius, radiusY: radius };
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
             rt.DrawRoundedRectangle(&rr, b, width, None);
@@ -298,17 +270,147 @@ impl GfxContext {
     }
 
     pub fn draw_line(&self, x1: f32, y1: f32, x2: f32, y2: f32, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
-        // SAFETY: Valid render target & reused brush.
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
         unsafe {
             b.SetColor(&color.to_d2d(1.0));
             rt.DrawLine(D2D_POINT_2F { x: x1, y: y1 }, D2D_POINT_2F { x: x2, y: y2 }, b, width, None);
         }
     }
 
-    /// Draws a series directly into a reused scratch buffer (zero per-frame heap alloc).
+    /// Draws the signature industrial Nitro-style panel with subtle dark-orange border,
+    /// crisp corner bracket ticks, and optional diagonal hatch accent on the top-left edge.
+    pub fn draw_nitro_panel(&self, rect: RectF, fill: Rgb, border: Rgb, hatch: bool) {
+        self.fill_rect(rect, fill);
+        self.draw_rect(rect, border, 1.0);
+        // Subtle corner bracket ticks
+        let t = 8.0f32;
+        self.draw_line(rect.left, rect.top, rect.left + t, rect.top, BORDER_STRONG, 1.5);
+        self.draw_line(rect.left, rect.top, rect.left, rect.top + t, BORDER_STRONG, 1.5);
+        self.draw_line(rect.right - t, rect.top, rect.right, rect.top, BORDER_STRONG, 1.5);
+        self.draw_line(rect.right, rect.top, rect.right, rect.top + t, BORDER_STRONG, 1.5);
+        self.draw_line(rect.left, rect.bottom - t, rect.left, rect.bottom, BORDER_STRONG, 1.5);
+        self.draw_line(rect.left, rect.bottom, rect.left + t, rect.bottom, BORDER_STRONG, 1.5);
+        self.draw_line(rect.right - t, rect.bottom, rect.right, rect.bottom, BORDER_STRONG, 1.5);
+        self.draw_line(rect.right, rect.bottom - t, rect.right, rect.bottom, BORDER_STRONG, 1.5);
+        if hatch {
+            for i in 0..5 {
+                let x = rect.left + 12.0 + i as f32 * 5.0;
+                if x + 4.0 < rect.right {
+                    self.draw_line(x, rect.top - 1.0, x + 3.0, rect.top - 4.0, BORDER_STRONG, 1.2);
+                }
+            }
+        }
+    }
+
+    /// Draws an independent RustSense geometric emblem (hex frame + stylized `RS` monogram).
+    pub fn draw_rustsense_mark(&self, cx: f32, cy: f32, scale: f32, accent: Rgb) {
+        let p = |x: f32, y: f32| (cx + x * scale, cy + y * scale);
+        let sw = 2.8 * scale.max(0.65);
+
+        // Subtle outer chamfered shield / hexagon frame (distinct from any Nitro 'N')
+        let hex = [
+            p(0.0, -24.0),
+            p(20.0, -12.0),
+            p(20.0, 12.0),
+            p(0.0, 24.0),
+            p(-20.0, 12.0),
+            p(-20.0, -12.0),
+            p(0.0, -24.0),
+        ];
+        self.draw_polyline(&hex, BORDER_STRONG, 1.3 * scale.max(0.7));
+
+        // Left stylized 'R' (crimson spine + orange bowl & leg)
+        let r_top = p(-11.5, -10.5);
+        let r_bot = p(-11.5, 10.5);
+        let r_rt = p(-3.0, -10.5);
+        let r_rm = p(-2.5, -2.0);
+        let r_mid = p(-11.5, -2.0);
+        let r_leg = p(-2.2, 10.5);
+        self.draw_line(r_top.0, r_top.1, r_bot.0, r_bot.1, CRIMSON, sw);
+        self.draw_line(r_top.0, r_top.1, r_rt.0, r_rt.1, accent, sw);
+        self.draw_line(r_rt.0, r_rt.1, r_rm.0, r_rm.1, accent, sw);
+        self.draw_line(r_rm.0, r_rm.1, r_mid.0, r_mid.1, accent, sw);
+        self.draw_line(r_mid.0, r_mid.1, r_leg.0, r_leg.1, CRIMSON, sw);
+
+        // Right stylized 'S' (amber/orange angular S)
+        let s0 = p(11.5, -10.5);
+        let s1 = p(3.0, -10.5);
+        let s2 = p(3.0, -1.0);
+        let s3 = p(11.5, -1.0);
+        let s4 = p(11.5, 10.5);
+        let s5 = p(2.8, 10.5);
+        self.draw_polyline(&[s0, s1, s2, s3, s4, s5], accent, sw);
+    }
+
+    /// Draws a Nitro-style circular/open-arc segmented thermal or clock gauge.
+    pub fn draw_segmented_gauge(
+        &self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        fraction: f32,
+        track: Rgb,
+        low_col: Rgb,
+        high_col: Rgb,
+        stroke: f32,
+    ) {
+        // Outer tick ring
+        let tick_r0 = radius + stroke * 0.5 + 3.0;
+        let tick_r1 = tick_r0 + 3.5;
+        let start = 135.0f32;
+        let sweep = 270.0f32;
+        for i in 0..=24 {
+            let deg = start + (i as f32 / 24.0) * sweep;
+            let rad = deg.to_radians();
+            let col = if (i as f32 / 24.0) <= fraction { high_col } else { BORDER };
+            self.draw_line(
+                cx + tick_r0 * rad.cos(),
+                cy + tick_r0 * rad.sin(),
+                cx + tick_r1 * rad.cos(),
+                cy + tick_r1 * rad.sin(),
+                col,
+                1.0,
+            );
+        }
+        // Main track arc
+        self.draw_arc(cx, cy, radius, start, sweep, track, stroke);
+        let frac = fraction.clamp(0.0, 1.0);
+        if frac > 0.008 {
+            let first = frac.min(0.55);
+            self.draw_arc(cx, cy, radius, start, sweep * first, low_col, stroke);
+            if frac > 0.55 {
+                let second = frac - 0.55;
+                self.draw_arc(cx, cy, radius, start + sweep * 0.55, sweep * second, high_col, stroke);
+            }
+        }
+    }
+
+    fn draw_arc(&self, cx: f32, cy: f32, radius: f32, start_deg: f32, sweep_deg: f32, color: Rgb, width: f32) {
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
+        let sweep = sweep_deg.clamp(0.2, 359.0);
+        let a0 = start_deg.to_radians();
+        let a1 = (start_deg + sweep).to_radians();
+        let p0 = D2D_POINT_2F { x: cx + radius * a0.cos(), y: cy + radius * a0.sin() };
+        let p1 = D2D_POINT_2F { x: cx + radius * a1.cos(), y: cy + radius * a1.sin() };
+        unsafe {
+            let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
+            sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: p1,
+                size: D2D_SIZE_F { width: radius, height: radius },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if sweep > 180.0 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            if sink.Close().is_ok() {
+                b.SetColor(&color.to_d2d(1.0));
+                rt.DrawGeometry(&geo, b, width, None);
+            }
+        }
+    }
+
     pub fn draw_series_points<F>(
         &mut self,
         inner: RectF,
@@ -325,7 +427,6 @@ impl GfxContext {
             return;
         }
         let span_y = (max_y - min_y).max(1.0);
-        // Decimate to ~pixel width so 3600-point 1h graphs stay sub-millisecond in CPU D2D
         let max_px = (inner.width().max(32.0) as usize).min(600);
         let stride = (points.len() / max_px).max(1);
         let count = (points.len() + stride - 1) / stride;
@@ -347,17 +448,10 @@ impl GfxContext {
         if self.pts_scratch.len() < 2 {
             return;
         }
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
-        // SAFETY: Valid factory, sink closed cleanly before DrawGeometry.
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
         unsafe {
-            let Ok(geo) = self.d2d.CreatePathGeometry() else {
-                return;
-            };
-            let Ok(sink) = geo.Open() else {
-                return;
-            };
+            let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
             sink.BeginFigure(
                 D2D_POINT_2F { x: self.pts_scratch[0].0, y: self.pts_scratch[0].1 },
                 D2D1_FIGURE_BEGIN_HOLLOW,
@@ -377,17 +471,10 @@ impl GfxContext {
         if points.len() < 2 {
             return;
         }
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
-        // SAFETY: Valid factory, sink closed cleanly before DrawGeometry.
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
         unsafe {
-            let Ok(geo) = self.d2d.CreatePathGeometry() else {
-                return;
-            };
-            let Ok(sink) = geo.Open() else {
-                return;
-            };
+            let Ok(geo) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(sink) = geo.Open() else { return };
             sink.BeginFigure(
                 D2D_POINT_2F { x: points[0].0, y: points[0].1 },
                 D2D1_FIGURE_BEGIN_HOLLOW,
@@ -403,61 +490,8 @@ impl GfxContext {
         }
     }
 
-    /// Draws a clean flat radial arc gauge (240° sweep) inspired by hardware dials.
-    pub fn draw_arc_gauge(&self, cx: f32, cy: f32, radius: f32, fraction: f32, track: Rgb, fill: Rgb, stroke: f32) {
-        let start_deg = 150.0f32;
-        let sweep_deg = 240.0f32;
-        self.draw_arc(cx, cy, radius, start_deg, sweep_deg, track, stroke);
-        let frac = fraction.clamp(0.0, 1.0);
-        if frac > 0.005 {
-            self.draw_arc(cx, cy, radius, start_deg, sweep_deg * frac, fill, stroke);
-        }
-    }
-
-    fn draw_arc(&self, cx: f32, cy: f32, radius: f32, start_deg: f32, sweep_deg: f32, color: Rgb, width: f32) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
-        let sweep = sweep_deg.clamp(0.1, 359.0);
-        let a0 = start_deg.to_radians();
-        let a1 = (start_deg + sweep).to_radians();
-        let p0 = D2D_POINT_2F { x: cx + radius * a0.cos(), y: cy + radius * a0.sin() };
-        let p1 = D2D_POINT_2F { x: cx + radius * a1.cos(), y: cy + radius * a1.sin() };
-        // SAFETY: Valid factory & geometry sink.
-        unsafe {
-            let Ok(geo) = self.d2d.CreatePathGeometry() else {
-                return;
-            };
-            let Ok(sink) = geo.Open() else {
-                return;
-            };
-            sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: p1,
-                size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F {
-                    width: radius,
-                    height: radius,
-                },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: if sweep > 180.0 {
-                    D2D1_ARC_SIZE_LARGE
-                } else {
-                    D2D1_ARC_SIZE_SMALL
-                },
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            if sink.Close().is_ok() {
-                b.SetColor(&color.to_d2d(1.0));
-                rt.DrawGeometry(&geo, b, width, None);
-            }
-        }
-    }
-
     pub fn draw_text(&mut self, text: &str, rect: RectF, kind: FontKind, color: Rgb, align: TextAlign) {
-        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else {
-            return;
-        };
+        let (Some(rt), Some(b)) = (&self.rt, &self.brush) else { return };
         let fmt = match kind {
             FontKind::Brand => &self.f_brand,
             FontKind::Title => &self.f_title,
@@ -466,6 +500,8 @@ impl GfxContext {
             FontKind::BodySemi => &self.f_body_semi,
             FontKind::Small => &self.f_small,
             FontKind::Tiny => &self.f_tiny,
+            FontKind::TinyWrap => &self.f_tiny_wrap,
+            FontKind::ValueXl => &self.f_value_xl,
             FontKind::ValueLg => &self.f_value_lg,
             FontKind::ValueMd => &self.f_value_md,
         };
@@ -477,7 +513,6 @@ impl GfxContext {
             TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
         };
         let r = d2d_rect(rect);
-        // SAFETY: Valid DirectWrite format, scratch UTF-16 slice, reused brush.
         unsafe {
             let _ = fmt.SetTextAlignment(d2d_align);
             let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -495,11 +530,5 @@ impl GfxContext {
 }
 
 fn d2d_rect(r: RectF) -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: r.left,
-        top: r.top,
-        right: r.right,
-        bottom: r.bottom,
-    }
+    D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
 }
-
